@@ -2,17 +2,19 @@ import React, { useState, useEffect, useRef } from 'react';
 import {
   X,
   Film,
-  Sparkles,
   Upload,
   Image as ImageIcon,
-  Check,
   AlertCircle,
-  Eye,
   Trash2,
   RefreshCw,
   Loader2,
+  KeyRound,
+  Copy,
+  Check,
+  Plus,
+  ShieldCheck,
 } from 'lucide-react';
-import { Movie } from '../../types';
+import { Movie, MovieBundleFile } from '../../types';
 import { GENRES, AVAILABLE_LANGUAGES, AVAILABLE_ASPECT_RATIOS } from '../../data/movies';
 import { MoviePosterArt } from '../MoviePosterArt';
 import { api } from '../../services/api';
@@ -23,6 +25,21 @@ interface MovieEditModalProps {
   onSave: (movie: Movie) => void;
   onClose: () => void;
 }
+
+function createFlxCode(): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let token = '';
+  for (let i = 0; i < 10; i++) {
+    token += chars[Math.floor(Math.random() * chars.length)];
+  }
+  return `FLX-${token}`;
+}
+
+const DEFAULT_BUNDLE_FILES: MovieBundleFile[] = [
+  { quality: '480p', language: 'Hindi + English', label: '480p Pack' },
+  { quality: '720p', language: 'Hindi + English', label: '720p Pack' },
+  { quality: '1080p', language: 'Hindi + English', label: '1080p Pack' },
+];
 
 export const MovieEditModal: React.FC<MovieEditModalProps> = ({
   isOpen,
@@ -40,9 +57,9 @@ export const MovieEditModal: React.FC<MovieEditModalProps> = ({
   const [duration, setDuration] = useState('2h 10m');
   const [rating, setRating] = useState('U/A 13+');
   const [selectedGenres, setSelectedGenres] = useState<string[]>(['Sci-Fi']);
-  const [selectedLanguages, setSelectedLanguages] = useState<string[]>(['Hindi']);
+  const [selectedLanguages, setSelectedLanguages] = useState<string[]>(['Hindi', 'English']);
   const [posterAspectRatio, setPosterAspectRatio] = useState<'2:3' | '16:9' | '1:1' | '4:5'>('2:3');
-  const [priceSample, setPriceSample] = useState('₹149');
+  const [priceSample, setPriceSample] = useState('₹19');
   const [director, setDirector] = useState('');
   const [cast, setCast] = useState('');
   const [resolution, setResolution] = useState<'480p' | '720p' | '1080p' | '2K' | '4K' | '8K'>('1080p');
@@ -51,6 +68,13 @@ export const MovieEditModal: React.FC<MovieEditModalProps> = ({
   const [telegramChannelId, setTelegramChannelId] = useState('');
   const [isFeatured, setIsFeatured] = useState(false);
   const [isEnabled, setIsEnabled] = useState(true);
+
+  // Admin-only private FLX-... delivery code + All-in-One bundle mapping
+  const [deliveryCode, setDeliveryCode] = useState<string>(() => createFlxCode());
+  const [copiedCode, setCopiedCode] = useState(false);
+  const [rotatingCode, setRotatingCode] = useState(false);
+  const [protectContent, setProtectContent] = useState(true);
+  const [bundleFiles, setBundleFiles] = useState<MovieBundleFile[]>(DEFAULT_BUNDLE_FILES);
 
   const [customPosterUrl, setCustomPosterUrl] = useState('');
   const [posterStorageId, setPosterStorageId] = useState('');
@@ -70,9 +94,11 @@ export const MovieEditModal: React.FC<MovieEditModalProps> = ({
       setDuration(movie.duration);
       setRating(movie.rating);
       setSelectedGenres(movie.genres);
-      setSelectedLanguages(movie.languages && movie.languages.length > 0 ? movie.languages : ['Hindi']);
+      setSelectedLanguages(
+        movie.languages && movie.languages.length > 0 ? movie.languages : ['Hindi', 'English']
+      );
       setPosterAspectRatio((movie.posterAspectRatio as any) || '2:3');
-      setPriceSample(movie.priceSample);
+      setPriceSample(movie.priceSample || '₹19');
       setDirector(movie.director);
       setCast(movie.cast.join(', '));
       setResolution((movie.resolution as any) || '1080p');
@@ -81,6 +107,14 @@ export const MovieEditModal: React.FC<MovieEditModalProps> = ({
       setTelegramChannelId(movie.telegramChannelId || '');
       setIsFeatured(!!movie.isFeatured);
       setIsEnabled(movie.isEnabled !== false);
+
+      setDeliveryCode(movie.deliveryCode || createFlxCode());
+      setProtectContent(movie.protectContent !== false);
+      setBundleFiles(
+        Array.isArray(movie.bundleFiles) && movie.bundleFiles.length > 0
+          ? movie.bundleFiles
+          : DEFAULT_BUNDLE_FILES
+      );
 
       setCustomPosterUrl(movie.customPosterUrl || '');
       setPosterStorageId(movie.posterStorageId || '');
@@ -102,17 +136,21 @@ export const MovieEditModal: React.FC<MovieEditModalProps> = ({
       setDuration('2h 00m');
       setRating('U/A 13+');
       setSelectedGenres(['Sci-Fi', 'Mystery']);
-      setSelectedLanguages(['Hindi']);
+      setSelectedLanguages(['Hindi', 'English']);
       setPosterAspectRatio('2:3');
-      setPriceSample('₹149');
+      setPriceSample('₹19');
       setDirector('Elena Vance');
       setCast('Lead Actor, Supporting Actor');
       setResolution('1080p');
       setAudio('Dolby Atmos');
       setMotif('nebula');
-      setTelegramChannelId('@flixvault_vip_channel');
+      setTelegramChannelId('@flixvault_vault_storage');
       setIsFeatured(false);
       setIsEnabled(true);
+
+      setDeliveryCode(createFlxCode());
+      setProtectContent(true);
+      setBundleFiles(DEFAULT_BUNDLE_FILES);
 
       setCustomPosterUrl('');
       setPosterStorageId('');
@@ -120,6 +158,7 @@ export const MovieEditModal: React.FC<MovieEditModalProps> = ({
       setSelectedPosterFile(null);
       setPosterFileDetails(null);
     }
+    setCopiedCode(false);
     setPosterError(null);
     setError(null);
     if (fileInputRef.current) {
@@ -128,6 +167,49 @@ export const MovieEditModal: React.FC<MovieEditModalProps> = ({
   }, [movie, isOpen]);
 
   if (!isOpen) return null;
+
+  const handleCopyDeliveryCode = () => {
+    navigator.clipboard.writeText(deliveryCode);
+    setCopiedCode(true);
+    setTimeout(() => setCopiedCode(false), 2000);
+  };
+
+  const handleRotateDeliveryCode = async () => {
+    if (movie?.id) {
+      setRotatingCode(true);
+      try {
+        const res = await api.regenerateMovieDeliveryCode(movie.id);
+        setDeliveryCode(res.deliveryCode);
+      } catch {
+        setDeliveryCode(createFlxCode());
+      } finally {
+        setRotatingCode(false);
+      }
+    } else {
+      setDeliveryCode(createFlxCode());
+    }
+  };
+
+  const handleBundleRowChange = (
+    idx: number,
+    field: keyof MovieBundleFile,
+    value: string | number | undefined
+  ) => {
+    setBundleFiles((prev) =>
+      prev.map((row, i) => (i === idx ? { ...row, [field]: value } : row))
+    );
+  };
+
+  const handleAddBundleRow = () => {
+    setBundleFiles((prev) => [
+      ...prev,
+      { quality: '4K', language: 'Hindi + English + Tamil', label: 'Extra Pack' },
+    ]);
+  };
+
+  const handleRemoveBundleRow = (idx: number) => {
+    setBundleFiles((prev) => prev.filter((_, i) => i !== idx));
+  };
 
   const handleGenreToggle = (genre: string) => {
     if (genre === 'All') return;
@@ -304,7 +386,18 @@ export const MovieEditModal: React.FC<MovieEditModalProps> = ({
     const formattedPrice = priceSample.startsWith('₹')
       ? priceSample.trim()
       : `₹${priceSample.replace(/^[$₹]\s*/, '').trim()}`;
-    const numericPrice = parseFloat(formattedPrice.replace(/[^0-9.]/g, '')) || 149;
+    const numericPrice = parseFloat(formattedPrice.replace(/[^0-9.]/g, '')) || 19;
+
+    const cleanBundleFiles = bundleFiles
+      .filter((b) => b.telegramFileId || (b.telegramChatId && b.telegramMessageId) || b.quality)
+      .map((b) => ({
+        quality: String(b.quality || '1080p').trim(),
+        language: String(b.language || 'Hindi + English').trim(),
+        label: String(b.label || `${b.quality} Pack`).trim(),
+        telegramChatId: String(b.telegramChatId || '').trim(),
+        telegramMessageId: b.telegramMessageId ? Number(b.telegramMessageId) : undefined,
+        telegramFileId: String(b.telegramFileId || '').trim(),
+      }));
 
     const savedMovie: Movie = {
       id: movie ? movie.id : `mv-${Date.now().toString().slice(-4)}`,
@@ -320,7 +413,7 @@ export const MovieEditModal: React.FC<MovieEditModalProps> = ({
       priceSample: formattedPrice,
       priceNumeric: numericPrice,
       accessType: 'pay_per_movie',
-      accessLabel: `Pay per Movie · ${formattedPrice}`,
+      accessLabel: `All-in-One Pack · ${formattedPrice}`,
       resolution,
       audio,
       director: director.trim() || 'Director',
@@ -328,6 +421,9 @@ export const MovieEditModal: React.FC<MovieEditModalProps> = ({
       isFeatured,
       isEnabled,
       telegramChannelId: telegramChannelId.trim(),
+      deliveryCode: (deliveryCode || createFlxCode()).trim().toUpperCase(),
+      bundleFiles: cleanBundleFiles,
+      protectContent,
       customPosterUrl: finalCustomPosterUrl.trim() || undefined,
       posterStorageId: finalPosterStorageId || undefined,
       posterContentType: finalPosterContentType || undefined,
@@ -355,9 +451,9 @@ export const MovieEditModal: React.FC<MovieEditModalProps> = ({
     cast: ['Lead Actor'],
     synopsis: synopsis || 'Short movie description...',
     tagline: tagline || 'Compelling tagline',
-    priceSample: priceSample || '₹149',
+    priceSample: priceSample || '₹19',
     accessType: 'pay_per_movie',
-    accessLabel: `Pay per Movie · ${priceSample || '₹149'}`,
+    accessLabel: `All-in-One Pack · ${priceSample || '₹19'}`,
     resolution,
     audio,
     languages: selectedLanguages,
@@ -389,7 +485,7 @@ export const MovieEditModal: React.FC<MovieEditModalProps> = ({
                 {isEditing ? `Edit: ${movie.title}` : 'Add New Movie to Showcase'}
               </h2>
               <p className="text-[11px] text-zinc-400">
-                Configure storefront presentation, MongoDB poster image, pricing, and Telegram delivery
+                Configure storefront presentation, MongoDB poster, private FLX code, and 480p/720p/1080p DM pack
               </p>
             </div>
           </div>
@@ -420,7 +516,7 @@ export const MovieEditModal: React.FC<MovieEditModalProps> = ({
                   type="text"
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
-                  placeholder="e.g. Chronos: The Final Paradox"
+                  placeholder="e.g. KGF Chapter 2 (All-in-One Pack)"
                   className="w-full px-3.5 py-2.5 bg-[#140f24] border border-purple-950/70 focus:border-purple-500 rounded-xl text-sm text-white placeholder-zinc-500 focus:outline-none"
                   required
                 />
@@ -434,7 +530,7 @@ export const MovieEditModal: React.FC<MovieEditModalProps> = ({
                   type="text"
                   value={tagline}
                   onChange={(e) => setTagline(e.target.value)}
-                  placeholder="e.g. Time is not a loop. It's a cage."
+                  placeholder="e.g. 480p + 720p + 1080p · Hindi, English & Multi-Audio"
                   className="w-full px-3.5 py-2 bg-[#140f24] border border-purple-950/70 focus:border-purple-500 rounded-xl text-xs text-white placeholder-zinc-500 focus:outline-none"
                 />
               </div>
@@ -456,13 +552,13 @@ export const MovieEditModal: React.FC<MovieEditModalProps> = ({
               <div className="grid grid-cols-3 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-purple-300 mb-1">
-                    Price (INR) <span className="text-purple-400">*</span>
+                    Pack Price (INR) <span className="text-purple-400">*</span>
                   </label>
                   <input
                     type="text"
                     value={priceSample}
                     onChange={(e) => setPriceSample(e.target.value)}
-                    placeholder="₹149"
+                    placeholder="₹19"
                     className="w-full px-3 py-2 bg-[#140f24] border border-purple-950/70 focus:border-purple-500 rounded-xl text-xs sm:text-sm font-bold text-purple-300 focus:outline-none font-mono"
                   />
                 </div>
@@ -496,7 +592,7 @@ export const MovieEditModal: React.FC<MovieEditModalProps> = ({
                     type="text"
                     value={director}
                     onChange={(e) => setDirector(e.target.value)}
-                    placeholder="Elena Vance"
+                    placeholder="Director"
                     className="w-full px-3 py-2 bg-[#140f24] border border-purple-950/70 focus:border-purple-500 rounded-xl text-xs text-white focus:outline-none"
                   />
                 </div>
@@ -527,7 +623,7 @@ export const MovieEditModal: React.FC<MovieEditModalProps> = ({
                   type="text"
                   value={cast}
                   onChange={(e) => setCast(e.target.value)}
-                  placeholder="Alexander Cross, Nadia Chen, Marcus Sterling"
+                  placeholder="Lead Actor, Supporting Actor"
                   className="w-full px-3.5 py-2 bg-[#140f24] border border-purple-950/70 focus:border-purple-500 rounded-xl text-xs text-white focus:outline-none"
                 />
               </div>
@@ -560,7 +656,7 @@ export const MovieEditModal: React.FC<MovieEditModalProps> = ({
               {/* LANGUAGES MULTI-SELECT */}
               <div>
                 <label className="block text-xs font-semibold text-zinc-300 mb-1.5">
-                  Languages (Click to toggle — Multiple supported)
+                  Languages Included in Pack (Multiple supported)
                 </label>
                 <div className="flex flex-wrap gap-1.5">
                   {AVAILABLE_LANGUAGES.map((lang) => {
@@ -581,9 +677,6 @@ export const MovieEditModal: React.FC<MovieEditModalProps> = ({
                     );
                   })}
                 </div>
-                <p className="text-[10px] text-zinc-500 mt-1">
-                  Selected: {selectedLanguages.join(', ') || 'None'}
-                </p>
               </div>
 
               <div className="grid grid-cols-2 gap-3">
@@ -616,20 +709,151 @@ export const MovieEditModal: React.FC<MovieEditModalProps> = ({
                 </div>
               </div>
 
+              {/* ADMIN-ONLY PRIVATE FLX DELIVERY CODE + ALL-IN-ONE DM BUNDLE */}
+              <div className="p-4 rounded-xl bg-purple-950/25 border border-purple-700/50 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs font-bold text-purple-200 flex items-center gap-1.5">
+                    <KeyRound className="w-3.5 h-3.5 text-purple-400" />
+                    <span>Admin-Only Private Delivery Code (FLX-...)</span>
+                  </label>
+                  <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-950/70 border border-emerald-700/50 text-emerald-300">
+                    Hidden from Public API
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={deliveryCode}
+                    onChange={(e) => setDeliveryCode(e.target.value.toUpperCase())}
+                    className="flex-1 px-3 py-2 bg-[#0d0817] border border-purple-800/70 rounded-lg text-xs text-emerald-300 font-mono font-bold focus:outline-none focus:border-purple-400"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleCopyDeliveryCode}
+                    className="px-2.5 py-2 rounded-lg bg-[#19112e] hover:bg-purple-900/60 border border-purple-700/50 text-xs text-white flex items-center gap-1 cursor-pointer"
+                  >
+                    {copiedCode ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span>{copiedCode ? 'Copied' : 'Copy'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleRotateDeliveryCode}
+                    disabled={rotatingCode}
+                    className="px-2.5 py-2 rounded-lg bg-purple-600/30 hover:bg-purple-600/50 border border-purple-500/50 text-xs text-purple-100 flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${rotatingCode ? 'animate-spin' : ''}`} />
+                    <span>Rotate</span>
+                  </button>
+                </div>
+
+                <div className="flex items-center justify-between pt-1">
+                  <span className="text-[11px] text-zinc-300 flex items-center gap-1.5">
+                    <ShieldCheck className="w-3.5 h-3.5 text-purple-400" />
+                    <span>Protect DM files from forwarding (`protect_content`)</span>
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={protectContent}
+                    onChange={(e) => setProtectContent(e.target.checked)}
+                    className="w-4 h-4 accent-purple-600 rounded cursor-pointer"
+                  />
+                </div>
+
+                <div className="space-y-2 pt-2 border-t border-purple-900/50">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-bold text-white">
+                      All-in-One Pack Files (480p / 720p / 1080p + Multi-Language DM Delivery)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleAddBundleRow}
+                      className="px-2 py-1 rounded-md bg-purple-600/30 hover:bg-purple-600/50 text-[10px] font-semibold text-purple-200 flex items-center gap-1 cursor-pointer"
+                    >
+                      <Plus className="w-3 h-3" />
+                      <span>Add Variant</span>
+                    </button>
+                  </div>
+
+                  {bundleFiles.map((row, idx) => (
+                    <div
+                      key={idx}
+                      className="p-2.5 rounded-lg bg-[#0c0816] border border-purple-950/80 space-y-2"
+                    >
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                        <input
+                          type="text"
+                          value={row.quality}
+                          onChange={(e) => handleBundleRowChange(idx, 'quality', e.target.value)}
+                          placeholder="480p / 720p / 1080p"
+                          className="px-2 py-1.5 rounded bg-[#140f24] border border-purple-900/60 text-[11px] text-white font-mono"
+                        />
+                        <input
+                          type="text"
+                          value={row.language}
+                          onChange={(e) => handleBundleRowChange(idx, 'language', e.target.value)}
+                          placeholder="Hindi + English"
+                          className="px-2 py-1.5 rounded bg-[#140f24] border border-purple-900/60 text-[11px] text-white"
+                        />
+                        <div className="flex items-center gap-1">
+                          <input
+                            type="text"
+                            value={row.telegramFileId || ''}
+                            onChange={(e) => handleBundleRowChange(idx, 'telegramFileId', e.target.value)}
+                            placeholder="Bot file_id (optional)"
+                            className="flex-1 min-w-0 px-2 py-1.5 rounded bg-[#140f24] border border-purple-900/60 text-[11px] text-zinc-200 font-mono"
+                          />
+                          {bundleFiles.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveBundleRow(idx)}
+                              className="p-1.5 text-zinc-500 hover:text-rose-400 cursor-pointer"
+                              title="Remove file variant"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2">
+                        <input
+                          type="text"
+                          value={row.telegramChatId || ''}
+                          onChange={(e) => handleBundleRowChange(idx, 'telegramChatId', e.target.value)}
+                          placeholder="Vault chat_id (e.g. -100123456)"
+                          className="px-2 py-1.5 rounded bg-[#140f24] border border-purple-900/60 text-[11px] text-zinc-300 font-mono"
+                        />
+                        <input
+                          type="number"
+                          value={row.telegramMessageId ?? ''}
+                          onChange={(e) =>
+                            handleBundleRowChange(
+                              idx,
+                              'telegramMessageId',
+                              e.target.value ? Number(e.target.value) : undefined
+                            )
+                          }
+                          placeholder="Vault message_id"
+                          className="px-2 py-1.5 rounded bg-[#140f24] border border-purple-900/60 text-[11px] text-zinc-300 font-mono"
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
               <div className="p-3.5 rounded-xl bg-purple-950/20 border border-purple-900/40 space-y-1.5">
                 <label className="block text-xs font-semibold text-purple-300">
-                  Associated Telegram VIP Channel ID / Handle
+                  Private Vault Storage Channel / Bot Ref
                 </label>
                 <input
                   type="text"
                   value={telegramChannelId}
                   onChange={(e) => setTelegramChannelId(e.target.value)}
-                  placeholder="e.g. @flixvault_vip_chronos or -100192837465"
+                  placeholder="e.g. -100192837465"
                   className="w-full px-3 py-2 bg-[#140f24] border border-purple-900/60 focus:border-purple-500 rounded-lg text-xs text-white font-mono placeholder-zinc-500 focus:outline-none"
                 />
-                <p className="text-[10px] text-zinc-400">
-                  Verified buyers receive automated single-use join links to this channel upon UPI payment.
-                </p>
               </div>
             </div>
 
