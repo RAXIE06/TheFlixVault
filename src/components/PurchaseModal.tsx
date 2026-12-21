@@ -35,6 +35,8 @@ interface PurchaseModalProps {
 
 const RECOVERY_STORAGE_KEY = 'flixvault_my_orders';
 const PAYMENT_TIMER_SECONDS = 10 * 60;
+const DELIVERY_BOT_HANDLE = 'FlixVaultBot';
+const SUPPORT_BOT_HANDLE = 'Premium_MembershipXBot';
 
 const DEFAULT_QR_OPTIONS: UpiQrOption[] = [
   { id: 'slice', label: 'Slice QR', upiVpa: '', payeeName: 'FlixVault Cinema', enabled: true },
@@ -295,7 +297,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
   const supportPrefilledMessage = useMemo(() => {
     if (!order) return '';
     return [
-      `Hello Support (@Premium_MembershipXBot),`,
+      `Hello Support (@${SUPPORT_BOT_HANDLE}),`,
       `Order ID: ${order.orderId}`,
       `Movie: ${order.movieTitle} (All-in-One Pack)`,
       `TG ID: ${buyerInfo.telegramUserId || 'Not detected'}`,
@@ -472,7 +474,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
 
   const botClaimUrl =
     order?.claimDeepLink ||
-    `https://t.me/Premium_MembershipXBot?start=claim_${order?.orderId || ''}`;
+    `https://t.me/${DELIVERY_BOT_HANDLE}?start=claim_${order?.orderId || ''}`;
 
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/85 backdrop-blur-md animate-in fade-in duration-200">
@@ -508,7 +510,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
           <Film className="w-4 h-4 text-purple-300 shrink-0" />
           <span>
             <strong>All-in-One Pack:</strong> 480p + 720p + 1080p ({movieLanguages}) delivered directly in{' '}
-            <strong>@Premium_MembershipXBot</strong> DM.
+            <strong>@{DELIVERY_BOT_HANDLE}</strong> DM.
           </span>
         </div>
 
@@ -525,7 +527,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
           </button>
 
           <a
-            href="https://t.me/Premium_MembershipXBot"
+            href={`https://t.me/${SUPPORT_BOT_HANDLE}`}
             target="_blank"
             rel="noopener noreferrer"
             className="py-2 px-3 rounded-xl bg-emerald-950/50 hover:bg-emerald-900/60 border border-emerald-700/50 text-emerald-300 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors"
@@ -653,7 +655,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
                   ₹<strong className="text-white">{Number(order.payableAmount).toFixed(2)}</strong> —{' '}
                   {order.deliveryStatus === 'delivered'
                     ? '480p, 720p & 1080p multi-language files have been sent directly to your Telegram DM.'
-                    : 'Open @Premium_MembershipXBot to claim your all-in-one movie pack.'}
+                    : `Open @${DELIVERY_BOT_HANDLE} to claim your all-in-one movie pack.`}
                 </p>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
