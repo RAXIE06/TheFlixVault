@@ -67,7 +67,10 @@ connectDB().catch((e) => console.error('[DB] Initial connect failed:', e.message
 // ============================================================
 const app = express();
 
-const BOT_HANDLE = (process.env.TELEGRAM_BOT_USERNAME || 'Premium_MembershipXBot').replace(/^@/, '');
+const BOT_HANDLE = (process.env.TELEGRAM_BOT_USERNAME || 'FlixVaultBot').replace(/^@/, '');
+const SUPPORT_BOT_HANDLE = (
+  process.env.TELEGRAM_SUPPORT_BOT_USERNAME || 'Premium_MembershipXBot'
+).replace(/^@/, '');
 
 app.use((req, res, next) => {
   const origin = req.headers.origin;
@@ -965,7 +968,7 @@ async function verifySingleOrderByUtr(order: any, utr: string) {
         message:
           delivery.deliveryStatus === 'delivered'
             ? 'Payment verified! All-in-one pack sent to your Telegram DM.'
-            : 'Payment verified! Open @Premium_MembershipXBot to claim your pack.',
+            : `Payment verified! Open @${BOT_HANDLE} to claim your pack.`,
         deliveryStatus: delivery.deliveryStatus,
         claimDeepLink: delivery.claimDeepLink,
         maskedUtr: order.maskedUtr || maskUtrCode(cleanUtr),
@@ -1077,7 +1080,7 @@ async function verifySingleOrderByUtr(order: any, utr: string) {
       message:
         delivery.deliveryStatus === 'delivered'
           ? 'Payment verified! All-in-one pack (480p, 720p, 1080p + all languages) sent to your Telegram DM.'
-          : 'Payment verified! Open @Premium_MembershipXBot to claim your pack.',
+          : `Payment verified! Open @${BOT_HANDLE} to claim your pack.`,
       deliveryStatus: delivery.deliveryStatus,
       claimDeepLink: delivery.claimDeepLink,
       maskedUtr: order.maskedUtr,
@@ -1241,6 +1244,7 @@ app.get('/api/health', async (_req, res) => {
     telegram: {
       botConfigured: !!process.env.TELEGRAM_BOT_TOKEN,
       botHandle: `@${BOT_HANDLE}`,
+      supportBotHandle: `@${SUPPORT_BOT_HANDLE}`,
     },
     gmail: {
       configured: isGmailConfigured(),
@@ -1314,6 +1318,7 @@ app.get('/api/settings', async (_req, res) => {
     res.json({
       ...(settings || { featuredMovieId: '', storefrontMaxTitles: 5 }),
       botHandle: `@${BOT_HANDLE}`,
+      supportBotHandle: `@${SUPPORT_BOT_HANDLE}`,
     });
   } catch (err: any) {
     console.error('[SETTINGS] Error:', err.message);
@@ -1559,7 +1564,7 @@ app.post('/api/orders/:orderId/redeliver', async (req, res) => {
       message:
         result.deliveryStatus === 'delivered'
           ? 'All-in-one pack re-sent to your Telegram DM!'
-          : result.error || 'Open @Premium_MembershipXBot to claim your pack.',
+          : result.error || `Open @${BOT_HANDLE} to claim your pack.`,
     });
   } catch (err: any) {
     res.status(500).json({ error: err.message || 'Redelivery failed' });
