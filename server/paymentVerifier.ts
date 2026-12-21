@@ -1,9 +1,11 @@
 /**
  * FlixVault Payment Verification Engine (Manual UTR + One-Time Use Enforcement)
  * Supports FamApp, FamPay, and Slice Bank senders.
+ * Automatically triggers Telegram Bot DM all-in-one pack delivery upon verification.
  */
 
 import { OrderModel } from './models/Order';
+import { MovieModel } from './models/Movie';
 import { memoryStore, getDBStatus } from './db';
 import {
   parsePaymentAlert,
@@ -12,6 +14,14 @@ import {
 } from './fampayParser';
 import { getGmailConfig, createImapClient } from './gmail';
 import { simpleParser } from 'mailparser';
+import crypto from 'crypto';
+
+export type DeliveryStatus =
+  | 'pending'
+  | 'delivered'
+  | 'pending_claim'
+  | 'failed'
+  | 'rate_limited';
 
 export interface VerificationResult {
   success: boolean;
@@ -31,6 +41,9 @@ export interface VerificationResult {
   isIdempotent?: boolean;
   matchedSender?: string;
   verificationMethod?: 'utr_match';
+  deliveryStatus?: DeliveryStatus;
+  claimDeepLink?: string;
+  deliveredFilesCount?: number;
 }
 
 export interface VerificationScanSummary {
@@ -45,6 +58,8 @@ export interface VerificationScanSummary {
 }
 
 const ALLOWED_SENDER_DOMAINS = ['famapp.in', 'fampay.in', 'slice.bank.in'];
+const REDELIVERY_COOLDOWN_MS = 60_000;
+const BOT_HANDLE = (process.env.TELEGRAM_BOT_USERNAME || 'Premium_MembershipXBot').replace(/^@/, '');
 
 function isAllowedSenderDomain(fromAddress: string): boolean {
   const f = (fromAddress || '').toLowerCase();
@@ -75,6 +90,215 @@ export function getOrderExpectedPaise(order: any): number {
     return Math.round(order.payableAmount * 100);
   }
   return 0;
+}
+
+function buildClaimToken(orderId: string): string {
+  const nonce = crypto.randomBytes(3).toString('hex');
+  return `claim_${orderId}_${nonce}`;
+}
+
+async function callTelegramBotApi(method: string, payload: Record<string, any>): Promise<any> {
+  const botToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
+  if (!botToken) {
+    throw new Error('TELEGRAM_BOT_TOKEN is not configured');
+  }
+
+  const res = await fetch(`https://api.telegram.org/bot${botToken}/${method}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+
+  const data: any = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.ok) {
+    const err = new Error(data?.description || `Telegram API ${method} failed`);
+    (err as any).telegramCode = data?.error_code;
+    throw err;
+  }
+  return data.result;
+}
+
+async function updateOrderDeliveryState(
+  orderId: string,
+  state: {
+    deliveryStatus: DeliveryStatus;
+    claimToken?: string;
+    claimDeepLink?: string;
+    deliveredAt?: Date;
+    deliveryError?: string;
+    incrementRedelivery?: boolean;
+  }
+): Promise<void> {
+  const dbStatus = getDBStatus();
+  const setFields: Record<string, any> = {
+    deliveryStatus: state.deliveryStatus,
+    ...(state.claimToken !== undefined ? { claimToken: state.claimToken } : {}),
+    ...(state.claimDeepLink !== undefined ? { claimDeepLink: state.claimDeepLink } : {}),
+    ...(state.deliveredAt !== undefined ? { deliveredAt: state.deliveredAt } : {}),
+    ...(state.deliveryError !== undefined ? { deliveryError: state.deliveryError } : {}),
+    ...(state.incrementRedelivery ? { lastRedeliveryAt: new Date() } : {}),
+  };
+
+  if (dbStatus.connected) {
+    await OrderModel.updateOne(
+      { orderId },
+      {
+        $set: setFields,
+        ...(state.incrementRedelivery ? { $inc: { redeliveryCount: 1 } } : {}),
+      }
+    );
+  } else {
+    const idx = memoryStore.orders.findIndex((o: any) => o.orderId === orderId);
+    if (idx !== -1) {
+      Object.assign(memoryStore.orders[idx], setFields, {
+        redeliveryCount:
+          (memoryStore.orders[idx].redeliveryCount || 0) + (state.incrementRedelivery ? 1 : 0),
+        updatedAt: new Date(),
+      });
+    }
+  }
+}
+
+/**
+ * Automatically delivers the all-in-one movie pack (480p, 720p, 1080p + all languages)
+ * to the buyer's Telegram DM via private admin-only `deliveryCode` mapping.
+ */
+export async function deliverOrderPackToTelegramDm(
+  order: any,
+  options: { isRedelivery?: boolean } = {}
+): Promise<{
+  deliveryStatus: DeliveryStatus;
+  claimDeepLink: string;
+  deliveredFilesCount: number;
+  error?: string;
+}> {
+  const orderId = String(order.orderId);
+  const claimToken = order.claimToken || buildClaimToken(orderId);
+  const claimDeepLink = `https://t.me/${BOT_HANDLE}?start=${encodeURIComponent(claimToken)}`;
+
+  if (options.isRedelivery && order.lastRedeliveryAt) {
+    const elapsed = Date.now() - new Date(order.lastRedeliveryAt).getTime();
+    if (elapsed < REDELIVERY_COOLDOWN_MS) {
+      const remainingSec = Math.ceil((REDELIVERY_COOLDOWN_MS - elapsed) / 1000);
+      return {
+        deliveryStatus: 'rate_limited',
+        claimDeepLink,
+        deliveredFilesCount: 0,
+        error: `Please wait ${remainingSec}s before requesting another DM delivery.`,
+      };
+    }
+  }
+
+  const tgUserId = String(order.telegramUserId || '').trim();
+  if (!tgUserId) {
+    await updateOrderDeliveryState(orderId, {
+      deliveryStatus: 'pending_claim',
+      claimToken,
+      claimDeepLink,
+      deliveryError: 'Missing Telegram user ID; claim via bot.',
+      incrementRedelivery: options.isRedelivery,
+    });
+    return { deliveryStatus: 'pending_claim', claimDeepLink, deliveredFilesCount: 0 };
+  }
+
+  const dbStatus = getDBStatus();
+  const movieDoc: any = dbStatus.connected
+    ? await MovieModel.findOne({ id: order.movieId })
+        .select('+deliveryCode bundleFiles protectContent telegramChannelId title')
+        .lean()
+    : null;
+
+  const bundleFiles: any[] = Array.isArray(movieDoc?.bundleFiles) ? movieDoc.bundleFiles : [];
+  const protectContent = movieDoc?.protectContent !== false;
+
+  try {
+    await callTelegramBotApi('sendMessage', {
+      chat_id: tgUserId,
+      protect_content: protectContent,
+      text:
+        `🎬 *FlixVault All-in-One Pack Verified!*\n` +
+        `Movie: *${order.movieTitle}*\n` +
+        `Order: \`${orderId}\`\n` +
+        `Pack: 480p • 720p • 1080p (All Languages)\n` +
+        `Sending your files now...`,
+      parse_mode: 'Markdown',
+    });
+
+    let sentCount = 0;
+    for (const item of bundleFiles) {
+      const caption = `${order.movieTitle} — ${item.quality || 'HD'} (${item.language || 'Multi'})`;
+      if (item.telegramFileId) {
+        await callTelegramBotApi('sendDocument', {
+          chat_id: tgUserId,
+          document: item.telegramFileId,
+          caption,
+          protect_content: protectContent,
+        });
+        sentCount++;
+      } else if (item.telegramChatId && item.telegramMessageId) {
+        await callTelegramBotApi('copyMessage', {
+          chat_id: tgUserId,
+          from_chat_id: item.telegramChatId,
+          message_id: Number(item.telegramMessageId),
+          protect_content: protectContent,
+        });
+        sentCount++;
+      }
+    }
+
+    if (sentCount === 0) {
+      await updateOrderDeliveryState(orderId, {
+        deliveryStatus: 'pending_claim',
+        claimToken,
+        claimDeepLink,
+        deliveryError: 'No bundle files mapped yet; admin queue claim required.',
+        incrementRedelivery: options.isRedelivery,
+      });
+      return {
+        deliveryStatus: 'pending_claim',
+        claimDeepLink,
+        deliveredFilesCount: 0,
+        error: 'Bundle files not mapped yet.',
+      };
+    }
+
+    const deliveredAt = new Date();
+    await updateOrderDeliveryState(orderId, {
+      deliveryStatus: 'delivered',
+      claimToken,
+      claimDeepLink,
+      deliveredAt,
+      deliveryError: '',
+      incrementRedelivery: options.isRedelivery,
+    });
+
+    return {
+      deliveryStatus: 'delivered',
+      claimDeepLink,
+      deliveredFilesCount: sentCount,
+    };
+  } catch (err: any) {
+    const msg = String(err?.message || 'Telegram DM failed');
+    const isBlockedOrUnstarted =
+      err?.telegramCode === 403 ||
+      /blocked|forbidden|bot was blocked|initiate|chat not found/i.test(msg);
+
+    const nextStatus: DeliveryStatus = isBlockedOrUnstarted ? 'pending_claim' : 'failed';
+    await updateOrderDeliveryState(orderId, {
+      deliveryStatus: nextStatus,
+      claimToken,
+      claimDeepLink,
+      deliveryError: msg,
+      incrementRedelivery: options.isRedelivery,
+    });
+
+    return {
+      deliveryStatus: nextStatus,
+      claimDeepLink,
+      deliveredFilesCount: 0,
+      error: msg,
+    };
+  }
 }
 
 export async function findOrderById(orderId: string): Promise<any | null> {
@@ -253,6 +477,15 @@ export async function verifyOrderWithAlert(
   const fampayTxnId = alert.fampayTxnId || undefined;
 
   if (order.status === 'verified' && normalizeUtr(order.matchedUtr) === targetUtr) {
+    const delivery =
+      order.deliveryStatus === 'delivered'
+        ? {
+            deliveryStatus: 'delivered' as DeliveryStatus,
+            claimDeepLink: order.claimDeepLink || '',
+            deliveredFilesCount: 0,
+          }
+        : await deliverOrderPackToTelegramDm(order);
+
     return {
       success: true,
       orderId,
@@ -264,6 +497,9 @@ export async function verifyOrderWithAlert(
       maskedUtr: maskedUtrStr,
       fampayTxnId,
       isIdempotent: true,
+      deliveryStatus: delivery.deliveryStatus,
+      claimDeepLink: delivery.claimDeepLink,
+      deliveredFilesCount: delivery.deliveredFilesCount,
     };
   }
 
@@ -325,6 +561,9 @@ export async function verifyOrderWithAlert(
     };
   }
 
+  const freshOrder = (await findOrderById(orderId)) || { ...order, status: 'verified' };
+  const delivery = await deliverOrderPackToTelegramDm(freshOrder);
+
   return {
     success: true,
     orderId,
@@ -338,6 +577,9 @@ export async function verifyOrderWithAlert(
     paymentTimestamp: paymentTimestamp.toISOString(),
     matchedSender: senderAddr,
     verificationMethod: 'utr_match',
+    deliveryStatus: delivery.deliveryStatus,
+    claimDeepLink: delivery.claimDeepLink,
+    deliveredFilesCount: delivery.deliveredFilesCount,
   };
 }
 
