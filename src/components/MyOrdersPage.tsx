@@ -15,12 +15,23 @@ import {
   LifeBuoy,
 } from 'lucide-react';
 import { UserOrderRecord } from '../types';
+import { api, getTelegramInitData } from '../services/api';
 
 interface MyOrdersPageProps {
   onBack: () => void;
 }
 
 const STORAGE_KEY = 'flixvault_my_orders';
+const BOT_HANDLE = 'Premium_MembershipXBot';
+
+function getMiniAppUserId(): string {
+  try {
+    const id = (window as any)?.Telegram?.WebApp?.initDataUnsafe?.user?.id;
+    return id ? String(id) : '';
+  } catch {
+    return '';
+  }
+}
 
 function getOrderTimestamp(order: UserOrderRecord): number {
   const created = order.createdAt ? new Date(order.createdAt).getTime() : 0;
@@ -51,24 +62,32 @@ function saveOrdersToStorage(orders: UserOrderRecord[]) {
   }
 }
 
+function mapServerOrderToRecord(o: any, prev?: UserOrderRecord): UserOrderRecord {
+  const claimLink =
+    o.claimDeepLink ||
+    prev?.claimDeepLink ||
+    `https://t.me/${BOT_HANDLE}?start=claim_${o.orderId}`;
+
+  return {
+    orderId: o.orderId,
+    movieId: o.movieId || prev?.movieId || '',
+    movieTitle: o.movieTitle || prev?.movieTitle || 'Movie Order',
+    payableAmount: Number(o.payableAmount ?? prev?.payableAmount ?? 0),
+    status: o.status || prev?.status || 'pending',
+    deliveryStatus: o.deliveryStatus || prev?.deliveryStatus || 'pending',
+    claimDeepLink: claimLink,
+    telegramInviteLink: o.telegramInviteLink || prev?.telegramInviteLink,
+    verifiedAt: o.verifiedAt || prev?.verifiedAt,
+    createdAt: o.createdAt || prev?.createdAt || new Date().toISOString(),
+    savedAt: prev?.savedAt || Date.now(),
+  };
+}
+
 async function fetchSingleOrderFallback(orderId: string): Promise<UserOrderRecord | null> {
   try {
-    const res = await fetch(`/api/orders/${encodeURIComponent(orderId)}`);
-    if (!res.ok) return null;
-    const found = await res.json();
+    const found = await api.getOrderStatus(orderId);
     if (!found?.orderId) return null;
-
-    return {
-      orderId: found.orderId,
-      movieId: found.movieId || '',
-      movieTitle: found.movieTitle || 'Movie Order',
-      payableAmount: Number(found.payableAmount || 0),
-      status: found.status || 'pending',
-      telegramInviteLink: found.telegramInviteLink,
-      verifiedAt: found.verifiedAt,
-      createdAt: found.createdAt || new Date().toISOString(),
-      savedAt: Date.now(),
-    };
+    return mapServerOrderToRecord(found);
   } catch {
     return null;
   }
@@ -78,71 +97,58 @@ export const MyOrdersPage: React.FC<MyOrdersPageProps> = ({ onBack }) => {
   const [orders, setOrders] = useState<UserOrderRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [redeliveringId, setRedeliveringId] = useState<string | null>(null);
   const [searchOrderId, setSearchOrderId] = useState('');
   const [searchError, setSearchError] = useState<string | null>(null);
+  const [searchNotice, setSearchNotice] = useState<string | null>(null);
   const [searchLoading, setSearchLoading] = useState(false);
+
+  const tgUserId = getMiniAppUserId();
 
   useEffect(() => {
     const localOrders = loadOrdersFromStorage();
     setOrders(localOrders);
     setLoading(false);
 
-    if (localOrders.length > 0) {
-      refreshFromServer(localOrders);
-    }
+    refreshFromServer(localOrders);
   }, []);
 
   const refreshFromServer = async (localOrders: UserOrderRecord[]) => {
     try {
       setRefreshing(true);
       const orderIds = localOrders.map((o) => o.orderId);
-
-      const res = await fetch('/api/orders/recover', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ orderIds }),
+      const data = await api.recoverOrders({
+        orderIds,
+        ...(tgUserId ? { telegramUserId: tgUserId } : {}),
       });
 
-      if (res.ok) {
-        const data = await res.json();
-        if (data.success && Array.isArray(data.orders)) {
-          const localMap = new Map(localOrders.map((item) => [item.orderId, item]));
-          const updated: UserOrderRecord[] = data.orders.map((o: any) => {
-            const prev = localMap.get(o.orderId);
-            return {
-              orderId: o.orderId,
-              movieId: o.movieId || prev?.movieId || '',
-              movieTitle: o.movieTitle || prev?.movieTitle || 'Movie Order',
-              payableAmount: Number(o.payableAmount ?? prev?.payableAmount ?? 0),
-              status: o.status || prev?.status || 'pending',
-              telegramInviteLink: o.telegramInviteLink || prev?.telegramInviteLink,
-              verifiedAt: o.verifiedAt || prev?.verifiedAt,
-              createdAt: o.createdAt || prev?.createdAt || new Date().toISOString(),
-              savedAt: prev?.savedAt || Date.now(),
-            };
-          });
+      if (data.success && Array.isArray(data.orders)) {
+        const localMap = new Map(localOrders.map((item) => [item.orderId, item]));
+        const updated: UserOrderRecord[] = data.orders.map((o: any) =>
+          mapServerOrderToRecord(o, localMap.get(o.orderId))
+        );
 
-          const serverIds = new Set(updated.map((o) => o.orderId));
-          const stillLocal = localOrders.filter((o) => !serverIds.has(o.orderId));
-          const merged = sortOrdersNewestFirst([...updated, ...stillLocal]);
+        const serverIds = new Set(updated.map((o) => o.orderId));
+        const stillLocal = localOrders.filter((o) => !serverIds.has(o.orderId));
+        const merged = sortOrdersNewestFirst([...updated, ...stillLocal]);
 
-          setOrders(merged);
-          saveOrdersToStorage(merged);
-          return;
-        }
+        setOrders(merged);
+        saveOrdersToStorage(merged);
+        return;
       }
 
-      // Fallback to single order status check if /api/orders/recover isn't present
-      const checked = sortOrdersNewestFirst(
-        await Promise.all(
-          localOrders.map(async (item) => {
-            const fetched = await fetchSingleOrderFallback(item.orderId);
-            return fetched ? { ...fetched, savedAt: item.savedAt } : item;
-          })
-        )
-      );
-      setOrders(checked);
-      saveOrdersToStorage(checked);
+      if (localOrders.length > 0) {
+        const checked = sortOrdersNewestFirst(
+          await Promise.all(
+            localOrders.map(async (item) => {
+              const fetched = await fetchSingleOrderFallback(item.orderId);
+              return fetched ? { ...fetched, savedAt: item.savedAt } : item;
+            })
+          )
+        );
+        setOrders(checked);
+        saveOrdersToStorage(checked);
+      }
     } catch (err) {
       console.warn('Server refresh failed:', err);
     } finally {
@@ -151,69 +157,91 @@ export const MyOrdersPage: React.FC<MyOrdersPageProps> = ({ onBack }) => {
   };
 
   const handleManualRefresh = () => {
-    if (orders.length > 0) {
-      refreshFromServer(orders);
-    }
+    refreshFromServer(orders);
   };
 
   const handleSearchByOrderId = async (e: React.FormEvent) => {
     e.preventDefault();
     setSearchError(null);
-    const cleanId = searchOrderId.trim().toUpperCase();
-    if (!cleanId) {
-      setSearchError('Please enter an Order ID');
+    setSearchNotice(null);
+
+    const rawInput = searchOrderId.trim().toUpperCase();
+    if (!rawInput) {
+      setSearchError('Please enter an Order ID or 12-digit UTR');
       return;
     }
 
-    if (orders.some((o) => o.orderId === cleanId)) {
+    if (orders.some((o) => o.orderId === rawInput)) {
       setSearchError('This order is already in your list');
       return;
     }
 
     setSearchLoading(true);
     try {
-      let record: UserOrderRecord | null = null;
-
-      const res = await fetch('/api/orders/recover', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ orderIds: [cleanId] }),
+      const isUtr = /^\d{12}$/.test(rawInput);
+      const data = await api.recoverOrders({
+        ...(isUtr ? { utr: rawInput } : { orderIds: [rawInput] }),
+        ...(tgUserId ? { telegramUserId: tgUserId } : {}),
       });
 
-      if (res.ok) {
-        const data = await res.json();
-        if (data.success && Array.isArray(data.orders) && data.orders.length > 0) {
-          const found = data.orders[0];
-          record = {
-            orderId: found.orderId,
-            movieId: found.movieId || '',
-            movieTitle: found.movieTitle || 'Movie Order',
-            payableAmount: Number(found.payableAmount || 0),
-            status: found.status || 'pending',
-            telegramInviteLink: found.telegramInviteLink,
-            verifiedAt: found.verifiedAt,
-            createdAt: found.createdAt || new Date().toISOString(),
-            savedAt: Date.now(),
-          };
+      const serverMatches: UserOrderRecord[] = Array.isArray(data?.orders)
+        ? data.orders.map((o: any) => mapServerOrderToRecord(o))
+        : [];
+
+      if (serverMatches.length > 0) {
+        const existingMap = new Map(orders.map((o) => [o.orderId, o]));
+        for (const m of serverMatches) {
+          existingMap.set(m.orderId, { ...existingMap.get(m.orderId), ...m });
+        }
+        const merged = sortOrdersNewestFirst(Array.from(existingMap.values()));
+        setOrders(merged);
+        saveOrdersToStorage(merged);
+        setSearchOrderId('');
+        setSearchNotice(`Recovered ${serverMatches.length} order(s).`);
+        return;
+      }
+
+      if (!isUtr) {
+        const fallback = await fetchSingleOrderFallback(rawInput);
+        if (fallback) {
+          const updated = sortOrdersNewestFirst([fallback, ...orders]);
+          setOrders(updated);
+          saveOrdersToStorage(updated);
+          setSearchOrderId('');
+          return;
         }
       }
 
-      if (!record) {
-        record = await fetchSingleOrderFallback(cleanId);
-      }
-
-      if (!record) {
-        throw new Error('No order found with this ID');
-      }
-
-      const updated = sortOrdersNewestFirst([record, ...orders]);
-      setOrders(updated);
-      saveOrdersToStorage(updated);
-      setSearchOrderId('');
+      throw new Error('No order found with this Order ID or UTR');
     } catch (err: any) {
       setSearchError(err.message || 'Could not find order');
     } finally {
       setSearchLoading(false);
+    }
+  };
+
+  const handleRedeliverOrder = async (order: UserOrderRecord) => {
+    setRedeliveringId(order.orderId);
+    setSearchError(null);
+    setSearchNotice(null);
+    try {
+      const res = await api.requestRedelivery(order.orderId);
+      const updated = orders.map((item) =>
+        item.orderId === order.orderId
+          ? {
+              ...item,
+              deliveryStatus: (res.deliveryStatus as any) || item.deliveryStatus,
+              claimDeepLink: res.claimUrl || item.claimDeepLink,
+            }
+          : item
+      );
+      setOrders(updated);
+      saveOrdersToStorage(updated);
+      setSearchNotice(res.message || 'Pack delivery request sent to @Premium_MembershipXBot.');
+    } catch (err: any) {
+      setSearchError(err.message || 'Could not trigger DM redelivery.');
+    } finally {
+      setRedeliveringId(null);
     }
   };
 
@@ -265,6 +293,30 @@ export const MyOrdersPage: React.FC<MyOrdersPageProps> = ({ onBack }) => {
     }
   };
 
+  const getDeliveryBadge = (order: UserOrderRecord) => {
+    if (order.status !== 'verified') return null;
+    const d = order.deliveryStatus || 'pending';
+    if (d === 'delivered') {
+      return (
+        <span className="px-2 py-0.5 rounded-md text-[10px] font-mono font-bold bg-purple-950/90 border border-purple-600/60 text-purple-200">
+          Delivered in Bot DM
+        </span>
+      );
+    }
+    if (d === 'pending_claim') {
+      return (
+        <span className="px-2 py-0.5 rounded-md text-[10px] font-mono font-bold bg-amber-950/90 border border-amber-600/60 text-amber-200">
+          Pending Claim in Bot
+        </span>
+      );
+    }
+    return (
+      <span className="px-2 py-0.5 rounded-md text-[10px] font-mono bg-zinc-900 border border-zinc-700 text-zinc-300">
+        DM Queue: {d}
+      </span>
+    );
+  };
+
   return (
     <div className="max-w-3xl mx-auto px-4 sm:px-6 py-8 space-y-6 text-left">
       {/* Top Bar */}
@@ -279,20 +331,20 @@ export const MyOrdersPage: React.FC<MyOrdersPageProps> = ({ onBack }) => {
 
         <div className="flex items-center gap-2">
           <a
-            href="https://t.me/Premium_MembershipXBot"
+            href={`https://t.me/${BOT_HANDLE}`}
             target="_blank"
             rel="noopener noreferrer"
             className="flex items-center gap-1.5 text-xs font-semibold text-emerald-300 hover:text-emerald-200 transition-colors px-3 py-2 rounded-lg bg-emerald-950/40 border border-emerald-700/50"
           >
             <LifeBuoy className="w-3.5 h-3.5" />
-            <span>Support Team</span>
+            <span>@{BOT_HANDLE}</span>
           </a>
 
           <button
             onClick={handleManualRefresh}
-            disabled={refreshing || orders.length === 0}
+            disabled={refreshing}
             className="flex items-center gap-1.5 text-xs font-semibold text-zinc-400 hover:text-white transition-colors cursor-pointer px-3 py-2 rounded-lg hover:bg-purple-950/40 disabled:opacity-40"
-            title="Refresh order status"
+            title="Refresh order & DM delivery status"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin text-purple-400' : ''}`} />
             <span>{refreshing ? 'Refreshing...' : 'Refresh'}</span>
@@ -304,21 +356,23 @@ export const MyOrdersPage: React.FC<MyOrdersPageProps> = ({ onBack }) => {
       <div className="space-y-2">
         <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-purple-400">
           <Package className="w-4 h-4" />
-          <span>My Purchase History</span>
+          <span>My Purchase History · All-in-One DM Pack</span>
         </div>
         <h1 className="text-2xl sm:text-3xl font-bold text-white font-['Outfit']">
           My Orders
         </h1>
         <p className="text-xs sm:text-sm text-zinc-400">
-          Latest orders appear at the top. Click any verified order to open its Telegram channel link.
+          Verified orders automatically deliver 480p, 720p &amp; 1080p multi-language files in{' '}
+          <strong className="text-purple-200">@{BOT_HANDLE}</strong> DM.
+          {tgUserId ? ` Synced with TG #${tgUserId}.` : ''}
         </p>
       </div>
 
-      {/* Search by Order ID */}
+      {/* Search by Order ID or 12-Digit UTR */}
       <div className="p-4 rounded-xl bg-[#0e0a19] border border-purple-950/60 space-y-3">
         <div className="flex items-center gap-2">
           <ShieldCheck className="w-4 h-4 text-emerald-400" />
-          <span className="text-xs font-semibold text-white">Recover an order by Order ID</span>
+          <span className="text-xs font-semibold text-white">Recover an order by Order ID or 12-digit UTR</span>
         </div>
         <form onSubmit={handleSearchByOrderId} className="flex flex-col sm:flex-row gap-2">
           <input
@@ -328,7 +382,7 @@ export const MyOrdersPage: React.FC<MyOrdersPageProps> = ({ onBack }) => {
               setSearchOrderId(e.target.value);
               if (searchError) setSearchError(null);
             }}
-            placeholder="e.g. FLX-MV9HMH-LKXM"
+            placeholder="e.g. FLX-MV9HMH-LKXM or 12-digit UTR"
             className="flex-1 px-3 py-2.5 bg-[#140f24] border border-purple-950/70 focus:border-purple-500 rounded-xl text-xs sm:text-sm text-white placeholder-zinc-500 font-mono focus:outline-none"
           />
           <button
@@ -349,6 +403,12 @@ export const MyOrdersPage: React.FC<MyOrdersPageProps> = ({ onBack }) => {
             )}
           </button>
         </form>
+        {searchNotice && (
+          <div className="flex items-center gap-2 text-[11px] text-emerald-200 bg-emerald-950/40 border border-emerald-700/60 px-3 py-2 rounded-lg">
+            <Check className="w-3.5 h-3.5 shrink-0" />
+            <span>{searchNotice}</span>
+          </div>
+        )}
         {searchError && (
           <div className="flex items-center gap-2 text-[11px] text-rose-300 bg-rose-950/40 border border-rose-800/60 px-3 py-2 rounded-lg">
             <AlertCircle className="w-3.5 h-3.5 shrink-0" />
@@ -370,7 +430,7 @@ export const MyOrdersPage: React.FC<MyOrdersPageProps> = ({ onBack }) => {
             No Orders Yet
           </h3>
           <p className="text-xs text-zinc-400 max-w-sm mx-auto leading-relaxed">
-            You haven&apos;t purchased any movies yet. Buy one to see it here for future access.
+            You haven&apos;t purchased any movies yet. Buy one to receive the 480p/720p/1080p pack in @{BOT_HANDLE}.
           </p>
           <button
             onClick={onBack}
@@ -383,8 +443,10 @@ export const MyOrdersPage: React.FC<MyOrdersPageProps> = ({ onBack }) => {
         <div className="space-y-3">
           {orders.map((order, index) => {
             const isVerified = order.status === 'verified';
-            const hasLink = !!order.telegramInviteLink;
+            const claimUrl =
+              order.claimDeepLink || `https://t.me/${BOT_HANDLE}?start=claim_${order.orderId}`;
             const orderNumber = orders.length - index;
+            const isRedelivering = redeliveringId === order.orderId;
 
             return (
               <div
@@ -405,6 +467,7 @@ export const MyOrdersPage: React.FC<MyOrdersPageProps> = ({ onBack }) => {
                         {order.movieTitle}
                       </h3>
                       {getStatusBadge(order.status)}
+                      {getDeliveryBadge(order)}
                     </div>
                     <div className="text-[11px] text-zinc-400 font-mono flex flex-wrap items-center gap-x-2">
                       <span>
@@ -425,22 +488,34 @@ export const MyOrdersPage: React.FC<MyOrdersPageProps> = ({ onBack }) => {
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2 self-end sm:self-auto shrink-0">
-                    {isVerified && hasLink ? (
-                      <a
-                        href={order.telegramInviteLink}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="px-3 py-2 rounded-lg bg-gradient-to-r from-emerald-600 to-emerald-700 hover:from-emerald-500 hover:to-emerald-600 text-white text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
-                      >
-                        <Send className="w-3.5 h-3.5" />
-                        <span>Join Channel</span>
-                        <ExternalLink className="w-3 h-3" />
-                      </a>
-                    ) : isVerified && !hasLink ? (
-                      <span className="text-[10px] text-emerald-300 font-mono px-2 py-1 rounded-md bg-emerald-950/40 border border-emerald-800/40">
-                        Link generating...
-                      </span>
+                  <div className="flex flex-wrap items-center gap-2 self-end sm:self-auto shrink-0">
+                    {isVerified ? (
+                      <>
+                        <a
+                          href={claimUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="px-3 py-2 rounded-lg bg-gradient-to-r from-emerald-600 to-emerald-700 hover:from-emerald-500 hover:to-emerald-600 text-white text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+                        >
+                          <Send className="w-3.5 h-3.5" />
+                          <span>
+                            {order.deliveryStatus === 'pending_claim'
+                              ? 'Open Bot & Claim'
+                              : 'Open Bot DM'}
+                          </span>
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                        <button
+                          type="button"
+                          disabled={isRedelivering}
+                          onClick={() => handleRedeliverOrder(order)}
+                          className="px-2.5 py-2 rounded-lg bg-[#160f29] hover:bg-purple-950/80 border border-purple-700/60 text-purple-200 text-xs font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                          title="Rate-limited DM re-delivery"
+                        >
+                          <RefreshCw className={`w-3.5 h-3.5 ${isRedelivering ? 'animate-spin' : ''}`} />
+                          <span>{isRedelivering ? 'Sending...' : 'Re-send'}</span>
+                        </button>
+                      </>
                     ) : (
                       <span className="text-[10px] text-zinc-500 font-mono px-2 py-1 rounded-md bg-zinc-900/60 border border-zinc-800">
                         Payment pending
@@ -464,7 +539,7 @@ export const MyOrdersPage: React.FC<MyOrdersPageProps> = ({ onBack }) => {
 
       {orders.length > 0 && (
         <div className="p-3.5 rounded-xl bg-purple-950/20 border border-purple-900/40 text-[11px] text-zinc-400 leading-relaxed text-center">
-          💾 Ye orders tumhare browser mein save rehte hain. Sabse naya order sabse upar dikhta hai.
+          Orders auto-sync via Telegram Mini App ID &amp; browser storage (initData header attached: {getTelegramInitData() ? 'active' : 'browser'}).
         </div>
       )}
     </div>
