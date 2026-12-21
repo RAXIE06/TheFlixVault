@@ -22,7 +22,8 @@ interface MyOrdersPageProps {
 }
 
 const STORAGE_KEY = 'flixvault_my_orders';
-const BOT_HANDLE = 'Premium_MembershipXBot';
+const BOT_HANDLE = 'FlixVaultBot';
+const SUPPORT_BOT_HANDLE = 'Premium_MembershipXBot';
 
 function getMiniAppUserId(): string {
   try {
@@ -237,7 +238,7 @@ export const MyOrdersPage: React.FC<MyOrdersPageProps> = ({ onBack }) => {
       );
       setOrders(updated);
       saveOrdersToStorage(updated);
-      setSearchNotice(res.message || 'Pack delivery request sent to @Premium_MembershipXBot.');
+      setSearchNotice(res.message || `Pack delivery request sent to @${BOT_HANDLE}.`);
     } catch (err: any) {
       setSearchError(err.message || 'Could not trigger DM redelivery.');
     } finally {
@@ -331,13 +332,13 @@ export const MyOrdersPage: React.FC<MyOrdersPageProps> = ({ onBack }) => {
 
         <div className="flex items-center gap-2">
           <a
-            href={`https://t.me/${BOT_HANDLE}`}
+            href={`https://t.me/${SUPPORT_BOT_HANDLE}`}
             target="_blank"
             rel="noopener noreferrer"
             className="flex items-center gap-1.5 text-xs font-semibold text-emerald-300 hover:text-emerald-200 transition-colors px-3 py-2 rounded-lg bg-emerald-950/40 border border-emerald-700/50"
           >
             <LifeBuoy className="w-3.5 h-3.5" />
-            <span>@{BOT_HANDLE}</span>
+            <span>Support (@{SUPPORT_BOT_HANDLE})</span>
           </a>
 
           <button
