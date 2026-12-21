@@ -41,7 +41,10 @@ const upload = multer({
 
 export const publicRouter = Router();
 
-const BOT_HANDLE = (process.env.TELEGRAM_BOT_USERNAME || 'Premium_MembershipXBot').replace(/^@/, '');
+const BOT_HANDLE = (process.env.TELEGRAM_BOT_USERNAME || 'FlixVaultBot').replace(/^@/, '');
+const SUPPORT_BOT_HANDLE = (
+  process.env.TELEGRAM_SUPPORT_BOT_USERNAME || 'Premium_MembershipXBot'
+).replace(/^@/, '');
 
 function normalizeUtr(raw: unknown): string {
   return String(raw || '').replace(/[^a-zA-Z0-9]/g, '').trim().toUpperCase();
@@ -304,6 +307,7 @@ publicRouter.get('/health', (_req: Request, res: Response) => {
     paymentMode: 'UPI_FIXED_MANUAL_UTR',
     deliveryMode: 'TELEGRAM_BOT_DM_ALL_IN_ONE_PACK',
     botHandle: `@${BOT_HANDLE}`,
+    supportBotHandle: `@${SUPPORT_BOT_HANDLE}`,
   });
 });
 
@@ -396,6 +400,7 @@ publicRouter.get('/settings', async (_req: Request, res: Response) => {
       featuredMovieId: settings?.featuredMovieId || 'mv-001',
       storefrontMaxTitles: settings?.storefrontMaxTitles || 5,
       botHandle: `@${BOT_HANDLE}`,
+      supportBotHandle: `@${SUPPORT_BOT_HANDLE}`,
       upiConfig: {
         upiVpa: resolvedUpi.upiVpa,
         payeeName: resolvedUpi.payeeName,
@@ -693,7 +698,7 @@ async function handleManualUtrVerification(req: Request, res: Response) {
       message:
         delivery.deliveryStatus === 'delivered'
           ? 'Payment verified! All-in-one movie pack sent to your Telegram DM.'
-          : 'Payment verified! Open @Premium_MembershipXBot to claim your pack.',
+          : `Payment verified! Open @${BOT_HANDLE} to claim your pack.`,
       deliveryStatus: delivery.deliveryStatus,
       claimDeepLink: delivery.claimDeepLink,
       maskedUtr: masked,
@@ -790,7 +795,7 @@ publicRouter.post('/orders/:orderId/redeliver', async (req: Request, res: Respon
       message:
         result.deliveryStatus === 'delivered'
           ? 'Pack re-sent to your Telegram DM!'
-          : result.error || 'Open @Premium_MembershipXBot to claim your pack.',
+          : result.error || `Open @${BOT_HANDLE} to claim your pack.`,
     });
   } catch (err: any) {
     res.status(500).json({ error: 'Failed to trigger DM redelivery.' });
