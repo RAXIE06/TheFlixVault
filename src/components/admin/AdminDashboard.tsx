@@ -27,6 +27,7 @@ import {
   Flag,
   Search,
   X,
+  KeyRound,
 } from 'lucide-react';
 import {
   Movie,
@@ -61,8 +62,8 @@ interface AdminDashboardProps {
 }
 
 const DEFAULT_QR_DRAFTS: UpiQrOption[] = [
-  { id: 'qr-1', label: 'Payment QR 1', upiVpa: '', payeeName: 'FlixVault Cinema', qrImageUrl: '', enabled: true },
-  { id: 'qr-2', label: 'Payment QR 2', upiVpa: '', payeeName: 'FlixVault Cinema', qrImageUrl: '', enabled: true },
+  { id: 'slice', label: 'Slice QR', upiVpa: '', payeeName: 'FlixVault Cinema', qrImageUrl: '', enabled: true },
+  { id: 'fampay', label: 'FamPay QR', upiVpa: '', payeeName: 'FlixVault Cinema', qrImageUrl: '', enabled: true },
 ];
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({
@@ -103,6 +104,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [qrDrafts, setQrDrafts] = useState<UpiQrOption[]>(DEFAULT_QR_DRAFTS);
   const [loadingOrders, setLoadingOrders] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [overrideBusyId, setOverrideBusyId] = useState<string | null>(null);
 
   const [announcementDraft, setAnnouncementDraft] = useState(currentAnnouncement || '');
   const [announcementEnabledDraft, setAnnouncementEnabledDraft] = useState(true);
@@ -140,12 +142,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     return upiOrders.filter((order: any) => {
       const fields = [
         order.orderId,
+        order.telegramUserId,
         order.userUtr,
         order.matchedUtr,
         order.maskedUtr,
         order.fampayTxnId,
         order.movieTitle,
         order.status,
+        order.deliveryStatus,
       ];
       return fields.some((val) => String(val || '').toLowerCase().includes(q));
     });
@@ -173,12 +177,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Save failed');
 
-      setNotification('✅ Announcement updated! Website pe refresh karke dekho.');
+      setNotification('Announcement updated! Refresh storefront to verify.');
       if (onAnnouncementSaved) {
         onAnnouncementSaved(announcementDraft, announcementEnabledDraft);
       }
     } catch (err: any) {
-      setNotification(`❌ Failed to save announcement: ${err.message}`);
+      setNotification(`Failed to save announcement: ${err.message}`);
     } finally {
       setAnnouncementSaving(false);
     }
@@ -245,8 +249,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     e.preventDefault();
     try {
       const normalizedQrs = qrDrafts.slice(0, 2).map((q, idx) => ({
-        id: q.id || `qr-${idx + 1}`,
-        label: `Payment QR ${idx + 1}`,
+        id: idx === 0 ? 'slice' : 'fampay',
+        label: idx === 0 ? 'Slice QR' : 'FamPay QR',
         upiVpa: (q.upiVpa || upiVpaDraft).trim(),
         payeeName: (q.payeeName || upiPayeeDraft || 'FlixVault Cinema').trim(),
         qrImageUrl: (q.qrImageUrl || '').trim(),
@@ -259,7 +263,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         qrOptions: normalizedQrs,
       });
       setUpiConfig(res.upiConfig);
-      setNotification('UPI payee & QR options updated successfully on server.');
+      setNotification('Slice & FamPay QR settings updated on server.');
     } catch (err: any) {
       setNotification(`Failed to update UPI settings: ${err.message}`);
     }
@@ -276,11 +280,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       setVerificationSummary(res);
       await loadUpiData();
       if (res.ordersVerifiedCount > 0) {
-        setNotification(`✅ Verified ${res.ordersVerifiedCount} UTR payment(s).`);
+        setNotification(`Verified ${res.ordersVerifiedCount} UTR payment(s) & dispatched DM packs.`);
       } else if (res.ordersNeedsReviewCount > 0) {
-        setNotification(`⚠️ ${res.ordersNeedsReviewCount} order(s) flagged for admin review.`);
+        setNotification(`${res.ordersNeedsReviewCount} order(s) flagged for admin review.`);
       } else if (res.duplicatesRejectedCount > 0) {
-        setNotification(`⚠️ Rejected ${res.duplicatesRejectedCount} duplicate UTR transaction(s).`);
+        setNotification(`Rejected ${res.duplicatesRejectedCount} duplicate UTR transaction(s).`);
       } else {
         setNotification(`UTR scan complete: ${res.scannedEmailsCount} email(s) inspected, no new matches.`);
       }
@@ -288,6 +292,34 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       setNotification(`Verification error: ${err.message || 'Failed to verify payments'}`);
     } finally {
       setVerifyingPayments(false);
+    }
+  };
+
+  const handleManualVerifyAndDeliver = async (orderId: string) => {
+    setOverrideBusyId(orderId);
+    try {
+      const res: any = await api.manualVerifyAndDeliverOrder(orderId, 'Admin one-click DM delivery');
+      await loadUpiData();
+      setNotification(
+        `Order ${orderId} verified — DM status: ${res?.order?.deliveryStatus || 'delivered'}.`
+      );
+    } catch (err: any) {
+      setNotification(`Override failed: ${err.message}`);
+    } finally {
+      setOverrideBusyId(null);
+    }
+  };
+
+  const handleResolveOrderReview = async (orderId: string, action: 'approve' | 'reject') => {
+    setOverrideBusyId(orderId);
+    try {
+      await api.resolveOrderReview(orderId, action, 'Admin flag queue action');
+      await loadUpiData();
+      setNotification(`Order ${orderId} ${action === 'approve' ? 'approved & queued for DM' : 'rejected'}.`);
+    } catch (err: any) {
+      setNotification(`Action failed: ${err.message}`);
+    } finally {
+      setOverrideBusyId(null);
     }
   };
 
@@ -323,7 +355,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const handleSaveMovie = (savedMovie: Movie) => {
     if (editingMovie) {
       onUpdateMovie(savedMovie);
-      setNotification(`Updated "${savedMovie.title}". Changes are live!`);
+      setNotification(`Updated "${savedMovie.title}" (FLX code private & DM pack synced).`);
     } else {
       onAddMovie(savedMovie);
       setNotification(`Published "${savedMovie.title}" to the catalog!`);
@@ -389,8 +421,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       <div className="bg-amber-950/40 border-b border-amber-800/50 px-4 sm:px-8 py-2.5 text-xs text-amber-200 flex items-start sm:items-center gap-2.5 text-left">
         <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0 mt-0.5 sm:mt-0" />
         <div className="flex-1">
-          <strong className="font-semibold text-amber-300">Fixed UPI + Manual UTR Mode: </strong>
-          <span>Fixed movie pricing, multiple QR options, and one-time UTR verification.</span>
+          <strong className="font-semibold text-amber-300">Mini App Auto-DM Mode: </strong>
+          <span>
+            Slice &amp; FamPay QR · 12-digit UTR verification · Admin-only FLX codes · @Premium_MembershipXBot DM pack delivery.
+          </span>
         </div>
       </div>
 
@@ -484,7 +518,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         {activeTab === 'movies' && (
           <div className="space-y-4">
             <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between text-xs text-zinc-400 gap-2">
-              <p>Configure pay-per-movie titles with fixed pricing.</p>
+              <p>Configure ₹19 all-in-one packs with admin-only FLX codes &amp; DM bundle files.</p>
               <span className="font-mono text-purple-300 shrink-0">
                 {activeEnabledCount} of {movies.length} published
               </span>
@@ -494,6 +528,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               {movies.map((movie) => {
                 const isFeatured = !!movie.isFeatured;
                 const isEnabled = movie.isEnabled !== false;
+                const bundleCount = Array.isArray(movie.bundleFiles) ? movie.bundleFiles.length : 0;
 
                 return (
                   <div
@@ -542,6 +577,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             <span>{movie.genres.join(', ')}</span>
                             <span>·</span>
                             <span className="font-mono text-zinc-500">{movie.resolution}</span>
+                            <span>·</span>
+                            <span className="font-mono text-emerald-300">{bundleCount} pack files</span>
                           </div>
 
                           <p className="text-xs text-zinc-400 line-clamp-1 max-w-xl">{movie.synopsis}</p>
@@ -552,8 +589,23 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             </div>
                           )}
 
-                          <div className="text-[11px] text-zinc-500 pt-0.5">
-                            Telegram VIP: <span className="text-purple-300 font-mono">{movie.telegramChannelId || 'None'}</span>
+                          <div className="flex flex-wrap items-center gap-2 text-[11px] text-zinc-400 pt-0.5 font-mono">
+                            {movie.deliveryCode && (
+                              <button
+                                type="button"
+                                onClick={() => handleCopyText(`code-${movie.id}`, movie.deliveryCode)}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-purple-950/70 border border-purple-700/50 text-emerald-300 cursor-pointer"
+                              >
+                                <KeyRound className="w-3 h-3" />
+                                <span>{movie.deliveryCode}</span>
+                                {copiedKey === `code-${movie.id}` ? (
+                                  <Check className="w-3 h-3 text-emerald-400" />
+                                ) : (
+                                  <Copy className="w-3 h-3" />
+                                )}
+                              </button>
+                            )}
+                            <span>Vault: {movie.telegramChannelId || 'None'}</span>
                           </div>
                         </div>
                       </div>
@@ -635,7 +687,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     value={announcementDraft}
                     onChange={(e) => setAnnouncementDraft(e.target.value.slice(0, 250))}
                     rows={2}
-                    placeholder="📢 Buy any movie for just ₹19! Instant Telegram delivery."
+                    placeholder="Buy any movie pack for ₹19! Instant Telegram DM delivery."
                     className="w-full px-3.5 py-2.5 bg-[#140f24] border border-purple-950/70 focus:border-purple-500 rounded-xl text-xs sm:text-sm text-white placeholder-zinc-500 focus:outline-none resize-none"
                   />
                   <span className="text-[10px] text-zinc-500 mt-1 block">
@@ -646,7 +698,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 <div className="flex items-center justify-between p-3 rounded-xl bg-[#140f24] border border-purple-950/50">
                   <div>
                     <span className="text-xs font-semibold text-white block">Show Announcement Bar</span>
-                    <span className="text-[10px] text-zinc-400">Toggle visibility on website</span>
+                    <span className="text-[10px] text-zinc-400">Toggle visibility on Mini App</span>
                   </div>
                   <input
                     type="checkbox"
@@ -687,7 +739,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <span className="text-2xl font-extrabold text-white font-['Outfit'] mt-1 block">
                     {activeEnabledCount} Active
                   </span>
-                  <span className="text-[11px] text-purple-400 mt-1 block">Live on storefront</span>
+                  <span className="text-[11px] text-purple-400 mt-1 block">Live on Mini App</span>
                 </div>
 
                 <div className="p-4 rounded-xl bg-[#140f24] border border-purple-950/50">
@@ -701,11 +753,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </div>
 
                 <div className="p-4 rounded-xl bg-[#140f24] border border-purple-950/50">
-                  <span className="text-zinc-500 text-xs uppercase font-mono block">Business Model</span>
+                  <span className="text-zinc-500 text-xs uppercase font-mono block">Delivery Model</span>
                   <span className="text-xs font-semibold text-emerald-400 mt-1 block">
-                    Pay-Per-Movie Only (UPI)
+                    Bot DM Pack (@Premium_MembershipXBot)
                   </span>
-                  <span className="text-[11px] text-zinc-400 mt-1 block">Fixed Price + Manual UTR</span>
+                  <span className="text-[11px] text-zinc-400 mt-1 block">480p / 720p / 1080p + Multi-Audio</span>
                 </div>
               </div>
             </div>
@@ -803,7 +855,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
                 <div className="space-y-3">
                   <div className="text-xs font-bold text-purple-300">
-                    QR Options (Slice &amp; FamPay)
+                    Active QR Options (Slice &amp; FamPay)
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     {qrDrafts.map((qrItem, idx) => (
@@ -812,7 +864,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         className="p-3.5 rounded-xl bg-[#140f24] border border-purple-950/70 space-y-2.5"
                       >
                         <div className="flex items-center justify-between">
-                          <span className="text-xs font-bold text-white">{qrItem.label}</span>
+                          <span className="text-xs font-bold text-white">
+                            {idx === 0 ? 'Slice QR' : 'FamPay QR'}
+                          </span>
                           <label className="inline-flex items-center gap-1 text-[11px] text-zinc-300 cursor-pointer">
                             <input
                               type="checkbox"
@@ -843,306 +897,4 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             type="text"
                             value={qrItem.qrImageUrl || ''}
                             onChange={(e) => handleQrDraftChange(idx, 'qrImageUrl', e.target.value)}
-                            placeholder="https://... or blank for auto QR"
-                            className="w-full px-2.5 py-1.5 bg-[#0b0714] border border-purple-950/80 rounded-lg text-xs text-white font-mono"
-                          />
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="flex justify-end pt-1">
-                  <button
-                    type="submit"
-                    className="px-4 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-semibold cursor-pointer"
-                  >
-                    Save UPI &amp; QR Settings
-                  </button>
-                </div>
-              </form>
-            </div>
-
-            <div className="p-5 sm:p-6 rounded-2xl bg-[#0e0a19] border border-purple-950/60 shadow-lg space-y-4">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div>
-                  <h3 className="font-bold text-white text-base font-['Outfit']">
-                    Pay-Per-Movie UPI Orders ({filteredUpiOrders.length}
-                    {orderSearchQuery.trim() ? ` / ${upiOrders.length}` : ''})
-                  </h3>
-                  <p className="text-xs text-zinc-400 mt-0.5">
-                    Verified via submitted 12-digit UTR with one-time use &amp; risk flag check.
-                  </p>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <button
-                    onClick={handleVerifyPayments}
-                    disabled={verifyingPayments}
-                    className="px-3.5 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 disabled:bg-purple-950 text-white text-xs font-semibold flex items-center gap-2 cursor-pointer"
-                  >
-                    <Zap className={`w-3.5 h-3.5 ${verifyingPayments ? 'animate-spin' : ''}`} />
-                    <span>{verifyingPayments ? 'Checking UTRs...' : 'Check Submitted UTRs'}</span>
-                  </button>
-                  <button
-                    onClick={loadUpiData}
-                    disabled={loadingOrders}
-                    className="p-2 rounded-xl text-zinc-400 hover:text-white bg-[#140f24] border border-purple-950/70 cursor-pointer"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${loadingOrders ? 'animate-spin' : ''}`} />
-                  </button>
-                </div>
-              </div>
-
-              {/* Search by Order ID or UTR */}
-              <div className="relative">
-                <Search className="w-4 h-4 text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="text"
-                  value={orderSearchQuery}
-                  onChange={(e) => setOrderSearchQuery(e.target.value)}
-                  placeholder="Search by Order ID (FLX-...) or 12-digit UTR..."
-                  className="w-full pl-9 pr-9 py-2.5 bg-[#140f24] border border-purple-950/80 focus:border-purple-500 rounded-xl text-xs sm:text-sm text-white placeholder-zinc-500 font-mono focus:outline-none"
-                />
-                {orderSearchQuery && (
-                  <button
-                    type="button"
-                    onClick={() => setOrderSearchQuery('')}
-                    className="p-1 text-zinc-400 hover:text-white rounded-md absolute right-2.5 top-1/2 -translate-y-1/2 cursor-pointer"
-                    title="Clear search"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                )}
-              </div>
-
-              {verificationSummary && (
-                <div className="p-3.5 rounded-xl bg-purple-950/30 border border-purple-800/40 text-xs">
-                  <div className="flex flex-wrap items-center gap-3">
-                    <span className="px-2 py-0.5 rounded bg-emerald-950/80 border border-emerald-800/40 text-emerald-300 font-semibold">
-                      {verificationSummary.ordersVerifiedCount} Verified
-                    </span>
-                    <span className="px-2 py-0.5 rounded bg-amber-950/80 border border-amber-800/40 text-amber-300 font-semibold">
-                      {verificationSummary.ordersNeedsReviewCount} Needs Review
-                    </span>
-                    <span className="text-zinc-400 font-mono text-[11px]">
-                      {verificationSummary.scannedEmailsCount} records inspected
-                    </span>
-                  </div>
-                </div>
-              )}
-
-              {filteredUpiOrders.length === 0 ? (
-                <div className="p-8 text-center text-xs text-zinc-500 rounded-xl bg-[#120d20] border border-purple-950/40 space-y-2">
-                  <p>
-                    {orderSearchQuery.trim()
-                      ? `No matching order found for "${orderSearchQuery.trim()}".`
-                      : 'No orders yet.'}
-                  </p>
-                  {orderSearchQuery.trim() && (
-                    <button
-                      type="button"
-                      onClick={() => setOrderSearchQuery('')}
-                      className="px-3 py-1.5 rounded-lg bg-purple-950/70 hover:bg-purple-900 text-purple-200 text-xs font-semibold cursor-pointer"
-                    >
-                      Clear Filter
-                    </button>
-                  )}
-                </div>
-              ) : (
-                <div className="divide-y divide-purple-950/40 border border-purple-950/50 rounded-xl overflow-hidden bg-[#120d20]">
-                  {filteredUpiOrders.map((order: any) => {
-                    const isVerified = order.status === 'verified';
-                    const isNeedsReview = order.status === 'needs_review';
-                    const isExpired = order.status === 'expired';
-                    const isPending = order.status === 'pending';
-
-                    const fullUtrValue = order.userUtr || order.matchedUtr || '';
-                    const displayUtrValue = fullUtrValue || order.maskedUtr || '';
-                    const utrFlag: 'none' | 'duplicate' | 'suspicious' = order.utrFlag || 'none';
-
-                    const orderCopyKey = `order-${order.orderId}`;
-                    const utrCopyKey = `utr-${order.orderId}`;
-
-                    return (
-                      <div key={order.orderId} className="p-3.5 sm:p-4 flex flex-col gap-2.5 text-xs hover:bg-purple-950/10">
-                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                          <div className="space-y-1">
-                            <div className="font-semibold text-white flex flex-wrap items-center gap-2">
-                              <span>{order.movieTitle}</span>
-                              <span className="font-mono text-purple-300 font-bold">
-                                ₹{Number(order.payableAmount || 0).toFixed(2)}
-                              </span>
-                              {utrFlag === 'duplicate' && (
-                                <span
-                                  className="px-2 py-0.5 rounded-md text-[10px] font-mono font-bold uppercase bg-rose-950/90 border border-rose-700/70 text-rose-300 flex items-center gap-1"
-                                  title={order.utrFlagReason || 'Duplicate UTR'}
-                                >
-                                  <Flag className="w-3 h-3" /> Duplicate UTR
-                                </span>
-                              )}
-                              {utrFlag === 'suspicious' && (
-                                <span
-                                  className="px-2 py-0.5 rounded-md text-[10px] font-mono font-bold uppercase bg-amber-950/90 border border-amber-700/70 text-amber-300 flex items-center gap-1"
-                                  title={order.utrFlagReason || 'Suspicious UTR'}
-                                >
-                                  <AlertTriangle className="w-3 h-3" /> Suspicious UTR
-                                </span>
-                              )}
-                            </div>
-
-                            <div className="text-[11px] text-zinc-400 font-mono flex flex-wrap items-center gap-2">
-                              <span>
-                                Order: <strong className="text-zinc-200">{order.orderId}</strong>
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => handleCopyText(orderCopyKey, order.orderId)}
-                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-purple-950/70 hover:bg-purple-900/80 border border-purple-800/50 text-purple-200 text-[10px] font-sans font-semibold cursor-pointer transition-colors"
-                                title="Copy Order ID"
-                              >
-                                {copiedKey === orderCopyKey ? (
-                                  <>
-                                    <Check className="w-3 h-3 text-emerald-400" />
-                                    <span>Order Copied</span>
-                                  </>
-                                ) : (
-                                  <>
-                                    <Copy className="w-3 h-3" />
-                                    <span>Copy Order ID</span>
-                                  </>
-                                )}
-                              </button>
-                              <span>· {new Date(order.createdAt).toLocaleTimeString()}</span>
-                            </div>
-                          </div>
-
-                          <div className="flex items-center gap-2 self-start sm:self-auto">
-                            {isVerified && (
-                              <span className="px-2.5 py-1 rounded-lg text-[10px] font-mono font-bold uppercase bg-emerald-950/90 border border-emerald-700/60 text-emerald-300 flex items-center gap-1">
-                                <CheckCircle2 className="w-3 h-3" /> Verified
-                              </span>
-                            )}
-                            {isNeedsReview && (
-                              <span className="px-2.5 py-1 rounded-lg text-[10px] font-mono font-bold uppercase bg-amber-950/90 border border-amber-700/60 text-amber-300 flex items-center gap-1">
-                                <AlertTriangle className="w-3 h-3" /> Review
-                              </span>
-                            )}
-                            {isExpired && (
-                              <span className="px-2.5 py-1 rounded-lg text-[10px] font-mono font-bold uppercase bg-zinc-900 border border-zinc-700/60 text-zinc-400 flex items-center gap-1">
-                                <Clock className="w-3 h-3" /> Expired
-                              </span>
-                            )}
-                            {isPending && (
-                              <span className="px-2.5 py-1 rounded-lg text-[10px] font-mono font-bold uppercase bg-blue-950/80 border border-blue-800/50 text-blue-300 flex items-center gap-1">
-                                <Clock className="w-3 h-3" /> Pending
-                              </span>
-                            )}
-                          </div>
-                        </div>
-
-                        {(displayUtrValue || order.fampayTxnId || utrFlag !== 'none') && (
-                          <div
-                            className={`p-2.5 rounded-lg border flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono ${
-                              utrFlag === 'duplicate'
-                                ? 'bg-rose-950/25 border-rose-800/50 text-rose-200'
-                                : utrFlag === 'suspicious'
-                                ? 'bg-amber-950/25 border-amber-800/50 text-amber-200'
-                                : isVerified
-                                ? 'bg-emerald-950/20 border-emerald-900/30 text-emerald-300/90'
-                                : 'bg-[#0b0714] border-purple-950/60 text-zinc-300'
-                            }`}
-                          >
-                            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                              <span>
-                                UTR: <strong>{displayUtrValue || '—'}</strong>
-                              </span>
-                              {order.fampayTxnId && (
-                                <span>
-                                  Txn: <strong>{order.fampayTxnId}</strong>
-                                </span>
-                              )}
-                              {order.utrFlagReason && (
-                                <span className="font-sans text-[10px] opacity-90">
-                                  ({order.utrFlagReason})
-                                </span>
-                              )}
-                            </div>
-
-                            {displayUtrValue && (
-                              <button
-                                type="button"
-                                onClick={() => handleCopyText(utrCopyKey, displayUtrValue)}
-                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-black/40 hover:bg-black/60 border border-white/15 text-white text-[10px] font-sans font-semibold cursor-pointer transition-colors"
-                                title="Copy UTR"
-                              >
-                                {copiedKey === utrCopyKey ? (
-                                  <>
-                                    <Check className="w-3 h-3 text-emerald-400" />
-                                    <span>UTR Copied</span>
-                                  </>
-                                ) : (
-                                  <>
-                                    <Copy className="w-3 h-3" />
-                                    <span>Copy UTR</span>
-                                  </>
-                                )}
-                              </button>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          </div>
-        )}
-
-        {activeTab === 'telegram' && (
-          <TelegramConfigSection
-            movies={movies}
-            config={telegramConfig}
-            onUpdateConfig={onUpdateTelegramConfig}
-            onUpdateMovieChannel={(movieId, channelId) => {
-              const movie = movies.find((m) => m.id === movieId);
-              if (movie) {
-                onUpdateMovie({ ...movie, telegramChannelId: channelId });
-              }
-            }}
-          />
-        )}
-
-        {activeTab === 'gmail' && <GmailVerificationSection />}
-      </main>
-
-      <MovieEditModal
-        isOpen={editModalOpen}
-        movie={editingMovie}
-        onSave={handleSaveMovie}
-        onClose={() => {
-          setEditModalOpen(false);
-          setEditingMovie(null);
-        }}
-      />
-
-      <DeleteConfirmModal
-        movie={movieToDelete}
-        onConfirm={handleConfirmDelete}
-        onCancel={() => {
-          setDeleteModalOpen(false);
-          setMovieToDelete(null);
-        }}
-      />
-
-      <MobilePreviewModal
-        movie={previewMovie}
-        onClose={() => {
-          setPreviewModalOpen(false);
-          setPreviewMovie(null);
-        }}
-      />
-    </div>
-  );
-};
+                            placeholder="https
