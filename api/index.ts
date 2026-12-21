@@ -1,4 +1,4 @@
-// api/index.ts — Full Backend (MongoDB + Telegram + Dual Gmail IMAP [Slice & FamPay] + Manual UTR Verify)
+// api/index.ts — Full Backend (MongoDB + Telegram Mini App + Bot DM All-in-One Pack + Dual Gmail IMAP + Manual UTR Verify)
 import express from 'express';
 import cookieParser from 'cookie-parser';
 import dotenv from 'dotenv';
@@ -67,13 +67,15 @@ connectDB().catch((e) => console.error('[DB] Initial connect failed:', e.message
 // ============================================================
 const app = express();
 
+const BOT_HANDLE = (process.env.TELEGRAM_BOT_USERNAME || 'Premium_MembershipXBot').replace(/^@/, '');
+
 app.use((req, res, next) => {
   const origin = req.headers.origin;
   if (origin) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Access-Control-Allow-Credentials', 'true');
     res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Telegram-Init-Data');
   }
   if (req.method === 'OPTIONS') return res.status(204).end();
   next();
@@ -86,81 +88,137 @@ app.use(cookieParser());
 // ============================================================
 // MODELS
 // ============================================================
-const MovieSchema = new mongoose.Schema({
-  id: { type: String, required: true, unique: true, index: true },
-  title: String,
-  year: Number,
-  genres: [String],
-  duration: String,
-  rating: String,
-  director: String,
-  cast: [String],
-  synopsis: String,
-  tagline: String,
-  priceSample: String,
-  priceNumeric: Number,
-  accessType: String,
-  accessLabel: String,
-  resolution: String,
-  audio: String,
-  isFeatured: { type: Boolean, default: false },
-  isEnabled: { type: Boolean, default: true },
-  telegramChannelId: String,
-  languages: [String],
-  posterAspectRatio: String,
-  artwork: mongoose.Schema.Types.Mixed,
-  posterStorageId: String,
-  customPosterUrl: String,
-  posterContentType: String,
-  posterSize: Number,
-  posterUpdatedAt: Date,
-}, { timestamps: true, strict: false });
+const BundleFileSchema = new mongoose.Schema(
+  {
+    quality: { type: String, default: '1080p' },
+    language: { type: String, default: 'Hindi + English' },
+    label: { type: String, default: '' },
+    telegramChatId: { type: String, default: '' },
+    telegramMessageId: { type: Number },
+    telegramFileId: { type: String, default: '' },
+  },
+  { _id: false }
+);
+
+const MovieSchema = new mongoose.Schema(
+  {
+    id: { type: String, required: true, unique: true, index: true },
+    title: String,
+    year: Number,
+    genres: [String],
+    duration: String,
+    rating: String,
+    director: String,
+    cast: [String],
+    synopsis: String,
+    tagline: String,
+    priceSample: String,
+    priceNumeric: Number,
+    accessType: String,
+    accessLabel: String,
+    resolution: String,
+    audio: String,
+    isFeatured: { type: Boolean, default: false },
+    isEnabled: { type: Boolean, default: true },
+    telegramChannelId: String,
+    deliveryCode: { type: String, index: true },
+    bundleFiles: { type: [BundleFileSchema], default: [] },
+    protectContent: { type: Boolean, default: true },
+    languages: [String],
+    posterAspectRatio: String,
+    artwork: mongoose.Schema.Types.Mixed,
+    posterStorageId: String,
+    customPosterUrl: String,
+    posterContentType: String,
+    posterSize: Number,
+    posterUpdatedAt: Date,
+  },
+  { timestamps: true, strict: false }
+);
 
 const MovieModel = mongoose.models.Movie || mongoose.model('Movie', MovieSchema);
 
-const SettingsSchema = new mongoose.Schema({
-  key: { type: String, unique: true, default: 'global' },
-  telegramConfig: mongoose.Schema.Types.Mixed,
-  upiConfig: mongoose.Schema.Types.Mixed,
-  announcement: mongoose.Schema.Types.Mixed,
-  featuredMovieId: String,
-  storefrontMaxTitles: Number,
-}, { timestamps: true, strict: false });
+const SettingsSchema = new mongoose.Schema(
+  {
+    key: { type: String, unique: true, default: 'global' },
+    telegramConfig: mongoose.Schema.Types.Mixed,
+    upiConfig: mongoose.Schema.Types.Mixed,
+    announcement: mongoose.Schema.Types.Mixed,
+    featuredMovieId: String,
+    storefrontMaxTitles: Number,
+  },
+  { timestamps: true, strict: false }
+);
 
-const SettingsModel = mongoose.models.StorefrontSettings || mongoose.model('StorefrontSettings', SettingsSchema);
+const SettingsModel =
+  mongoose.models.StorefrontSettings || mongoose.model('StorefrontSettings', SettingsSchema);
 
-const OrderSchema = new mongoose.Schema({
-  orderId: { type: String, required: true, unique: true, index: true },
-  movieId: String,
-  movieTitle: String,
-  originalPrice: Number,
-  payableAmount: Number,
-  discountAmount: Number,
-  status: { type: String, default: 'pending' },
-  selectedQrId: String,
-  expiresAt: Date,
-  matchedUtr: String,
-  maskedUtr: String,
-  fampayTxnId: String,
-  verifiedAt: Date,
-  verificationReason: String,
-  matchedAmountPaise: Number,
-  matchedAmountRupees: Number,
-  userUtr: String,
-  utrSubmittedAt: Date,
-  utrFlag: { type: String, enum: ['none', 'duplicate', 'suspicious'], default: 'none' },
-  utrFlagReason: String,
-  upiVpa: String,
-  payeeName: String,
-  qrString: String,
-  upiPaymentUri: String,
-  upiPayeeName: String,
-  telegramInviteLink: String,
-  telegramInviteGeneratedAt: Date,
-  telegramDeliveredAt: Date,
-}, { timestamps: true, strict: false });
+const OrderSchema = new mongoose.Schema(
+  {
+    orderId: { type: String, required: true, unique: true, index: true },
+    movieId: String,
+    movieTitle: String,
+    packId: { type: String, default: 'all_in_one_pack' },
+    packLabel: { type: String, default: '480p + 720p + 1080p All Languages' },
+    originalPrice: Number,
+    payableAmount: Number,
+    discountAmount: Number,
+    creditApplied: { type: Number, default: 0 },
+    status: { type: String, default: 'pending' },
+    selectedQrId: String,
+    telegramUserId: { type: String, default: '', index: true },
+    telegramUsername: { type: String, default: '' },
+    deliveryStatus: {
+      type: String,
+      enum: ['pending', 'delivered', 'pending_claim', 'failed', 'rate_limited'],
+      default: 'pending',
+    },
+    claimToken: { type: String, default: '', index: true },
+    claimDeepLink: { type: String, default: '' },
+    deliveredAt: Date,
+    deliveryError: { type: String, default: '' },
+    redeliveryCount: { type: Number, default: 0 },
+    lastRedeliveryAt: Date,
+    expiresAt: Date,
+    matchedUtr: String,
+    maskedUtr: String,
+    fampayTxnId: String,
+    verifiedAt: Date,
+    verificationReason: String,
+    matchedAmountPaise: Number,
+    matchedAmountRupees: Number,
+    userUtr: String,
+    utrSubmittedAt: Date,
+    utrFlag: { type: String, enum: ['none', 'duplicate', 'suspicious'], default: 'none' },
+    utrFlagReason: String,
+    upiVpa: String,
+    payeeName: String,
+    qrString: String,
+    upiPaymentUri: String,
+    upiPayeeName: String,
+    telegramInviteLink: String,
+    telegramInviteGeneratedAt: Date,
+    telegramDeliveredAt: Date,
+  },
+  { timestamps: true, strict: false }
+);
 
 const OrderModel = mongoose.models.Order || mongoose.model('Order', OrderSchema);
+
+const UserProfileSchema = new mongoose.Schema(
+  {
+    telegramUserId: { type: String, required: true, unique: true, index: true },
+    telegramUsername: { type: String, default: '' },
+    watchlist: { type: [String], default: [] },
+    creditBalance: { type: Number, default: 0 },
+    referralCode: { type: String, default: '' },
+    referralCount: { type: Number, default: 0 },
+  },
+  { timestamps: true, strict: false }
+);
+
+const UserProfileModel =
+  mongoose.models.UserProfile || mongoose.model('UserProfile', UserProfileSchema);
 
 let gridfsBucket: any = null;
 function getBucket() {
@@ -175,6 +233,10 @@ function getBucket() {
 // ============================================================
 // HELPERS & UTR RISK / DUPLICATE DETECTION
 // ============================================================
+function generateFlxCode(): string {
+  return `FLX-${crypto.randomBytes(5).toString('hex').toUpperCase()}`;
+}
+
 function extractFixedPrice(movie: any): number {
   if (movie?.priceSample) {
     const cleaned = String(movie.priceSample).replace(/[^0-9.]/g, '');
@@ -201,6 +263,53 @@ function maskUtrCode(utr?: string): string | undefined {
   return `${clean.slice(0, 4)}****${clean.slice(-4)}`;
 }
 
+function extractTelegramUser(req: any): { telegramUserId: string; telegramUsername: string } {
+  const body = req.body || {};
+  let id = String(body.telegramUserId || body.telegramUser?.id || '').trim();
+  let username = String(body.telegramUsername || body.telegramUser?.username || '').trim();
+
+  const rawInitData = String(body.initData || req.headers['x-telegram-init-data'] || '').trim();
+  if (rawInitData) {
+    try {
+      const params = new URLSearchParams(rawInitData);
+      const userJson = params.get('user');
+      if (userJson) {
+        const parsed = JSON.parse(userJson);
+        if (parsed?.id) id = String(parsed.id);
+        if (parsed?.username) username = String(parsed.username);
+      }
+    } catch {
+      // Ignore malformed initData
+    }
+  }
+
+  return { telegramUserId: id, telegramUsername: username };
+}
+
+function sanitizePublicMovie(movie: any) {
+  const { deliveryCode: _hidden, ...safe } = movie || {};
+  return {
+    ...safe,
+    languages:
+      Array.isArray(safe.languages) && safe.languages.length > 0
+        ? safe.languages
+        : ['Hindi', 'English'],
+  };
+}
+
+function sanitizeOrderForPublic(order: any) {
+  const obj: any = order?.toObject ? order.toObject() : { ...order };
+  obj.upiPaymentUri = obj.upiPaymentUri || obj.qrString;
+  obj.upiPayeeName = obj.upiPayeeName || obj.payeeName;
+  obj.claimDeepLink =
+    obj.claimDeepLink ||
+    `https://t.me/${BOT_HANDLE}?start=${encodeURIComponent(obj.claimToken || `claim_${obj.orderId}`)}`;
+  if (obj.status !== 'verified') {
+    delete obj.telegramInviteLink;
+  }
+  return obj;
+}
+
 function isSuspiciousUtrPattern(utr: string): string | null {
   const clean = normalizeUtr(utr);
   if (!clean) return null;
@@ -208,40 +317,29 @@ function isSuspiciousUtrPattern(utr: string): string | null {
   if (!/^\d{12}$/.test(clean)) {
     return 'UTR is not a standard 12-digit numeric code';
   }
-
-  // All identical digits (e.g. 000000000000, 111111111111)
   if (/^(\d)\1{11}$/.test(clean)) {
     return 'Repeated single-digit pattern detected';
   }
-
-  // Strictly ascending or descending digits
-  const isAscending = '012345678901'.includes(clean) || clean.split('').every((ch, idx, arr) =>
-    idx === 0 || (Number(ch) - Number(arr[idx - 1]) + 10) % 10 === 1
-  );
-  const isDescending = '987654321098'.includes(clean) || clean.split('').every((ch, idx, arr) =>
-    idx === 0 || (Number(arr[idx - 1]) - Number(ch) + 10) % 10 === 1
-  );
+  const isAscending =
+    '012345678901'.includes(clean) ||
+    clean.split('').every((ch, idx, arr) => idx === 0 || (Number(ch) - Number(arr[idx - 1]) + 10) % 10 === 1);
+  const isDescending =
+    '987654321098'.includes(clean) ||
+    clean.split('').every((ch, idx, arr) => idx === 0 || (Number(arr[idx - 1]) - Number(ch) + 10) % 10 === 1);
   if (isAscending || isDescending) {
     return 'Sequential numeric UTR pattern detected';
   }
-
-  // Low digit diversity (e.g. only 1 or 2 distinct digits across 12 digits)
   const uniqueDigits = new Set(clean.split(''));
   if (uniqueDigits.size <= 2) {
     return 'Low digit variety suspicious UTR pattern';
   }
-
   return null;
 }
 
 async function computeUtrFlagForOrder(order: any) {
   const utr = normalizeUtr(order?.matchedUtr || order?.userUtr);
   if (!utr) {
-    return {
-      utrFlag: 'none' as const,
-      utrFlagReason: '',
-      utrOccurrenceCount: 0,
-    };
+    return { utrFlag: 'none' as const, utrFlagReason: '', utrOccurrenceCount: 0 };
   }
 
   const otherMatches = await OrderModel.find({
@@ -273,11 +371,163 @@ async function computeUtrFlagForOrder(order: any) {
     };
   }
 
-  return {
-    utrFlag: 'none' as const,
-    utrFlagReason: '',
-    utrOccurrenceCount: occurrenceCount,
-  };
+  return { utrFlag: 'none' as const, utrFlagReason: '', utrOccurrenceCount: occurrenceCount };
+}
+
+// ============================================================
+// TELEGRAM BOT DM ALL-IN-ONE PACK DELIVERY
+// ============================================================
+async function callTelegramBotApi(method: string, payload: Record<string, any>) {
+  const botToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
+  if (!botToken) {
+    throw new Error('TELEGRAM_BOT_TOKEN not configured');
+  }
+
+  const res = await fetch(`https://api.telegram.org/bot${botToken}/${method}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data: any = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.ok) {
+    const err = new Error(data?.description || `Telegram ${method} failed`);
+    (err as any).code = data?.error_code;
+    throw err;
+  }
+  return data.result;
+}
+
+async function deliverPackToTelegramDm(
+  order: any,
+  opts: { isRedelivery?: boolean } = {}
+): Promise<{ deliveryStatus: string; claimDeepLink: string; error?: string }> {
+  await connectDB();
+
+  const claimToken = order.claimToken || `claim_${order.orderId}_${crypto.randomBytes(2).toString('hex')}`;
+  const claimDeepLink = `https://t.me/${BOT_HANDLE}?start=${encodeURIComponent(claimToken)}`;
+
+  if (opts.isRedelivery && order.lastRedeliveryAt) {
+    const elapsed = Date.now() - new Date(order.lastRedeliveryAt).getTime();
+    if (elapsed < 60_000) {
+      return {
+        deliveryStatus: 'rate_limited',
+        claimDeepLink,
+        error: `Please wait ${Math.ceil((60_000 - elapsed) / 1000)}s before re-sending.`,
+      };
+    }
+  }
+
+  const tgUserId = String(order.telegramUserId || '').trim();
+  if (!tgUserId) {
+    await OrderModel.updateOne(
+      { orderId: order.orderId },
+      {
+        $set: {
+          deliveryStatus: 'pending_claim',
+          claimToken,
+          claimDeepLink,
+          deliveryError: 'No Telegram user ID attached; claim via bot.',
+          ...(opts.isRedelivery ? { lastRedeliveryAt: new Date() } : {}),
+        },
+        ...(opts.isRedelivery ? { $inc: { redeliveryCount: 1 } } : {}),
+      }
+    );
+    return { deliveryStatus: 'pending_claim', claimDeepLink };
+  }
+
+  const movie: any = await MovieModel.findOne({ id: order.movieId }).lean();
+  const bundleFiles: any[] = Array.isArray(movie?.bundleFiles) ? movie.bundleFiles : [];
+  const protectContent = movie?.protectContent !== false;
+
+  try {
+    await callTelegramBotApi('sendMessage', {
+      chat_id: tgUserId,
+      protect_content: protectContent,
+      text:
+        `🎬 *FlixVault All-in-One Pack Verified!*\n` +
+        `Movie: *${order.movieTitle}*\n` +
+        `Order: \`${order.orderId}\`\n` +
+        `Pack: 480p • 720p • 1080p (All Languages)\n` +
+        `Dispatching your pack now...`,
+      parse_mode: 'Markdown',
+    });
+
+    let sentCount = 0;
+    for (const item of bundleFiles) {
+      const caption = `${order.movieTitle} — ${item.quality || 'HD'} (${item.language || 'Multi'})`;
+      if (item.telegramFileId) {
+        await callTelegramBotApi('sendDocument', {
+          chat_id: tgUserId,
+          document: item.telegramFileId,
+          caption,
+          protect_content: protectContent,
+        });
+        sentCount++;
+      } else if (item.telegramChatId && item.telegramMessageId) {
+        await callTelegramBotApi('copyMessage', {
+          chat_id: tgUserId,
+          from_chat_id: item.telegramChatId,
+          message_id: Number(item.telegramMessageId),
+          protect_content: protectContent,
+        });
+        sentCount++;
+      }
+    }
+
+    if (sentCount === 0) {
+      await OrderModel.updateOne(
+        { orderId: order.orderId },
+        {
+          $set: {
+            deliveryStatus: 'pending_claim',
+            claimToken,
+            claimDeepLink,
+            deliveryError: 'No bundle files mapped yet; claim via bot.',
+            ...(opts.isRedelivery ? { lastRedeliveryAt: new Date() } : {}),
+          },
+          ...(opts.isRedelivery ? { $inc: { redeliveryCount: 1 } } : {}),
+        }
+      );
+      return { deliveryStatus: 'pending_claim', claimDeepLink };
+    }
+
+    await OrderModel.updateOne(
+      { orderId: order.orderId },
+      {
+        $set: {
+          deliveryStatus: 'delivered',
+          deliveredAt: new Date(),
+          claimToken,
+          claimDeepLink,
+          deliveryError: '',
+          ...(opts.isRedelivery ? { lastRedeliveryAt: new Date() } : {}),
+        },
+        ...(opts.isRedelivery ? { $inc: { redeliveryCount: 1 } } : {}),
+      }
+    );
+
+    return { deliveryStatus: 'delivered', claimDeepLink };
+  } catch (err: any) {
+    const msg = String(err?.message || 'DM delivery failed');
+    const isBlocked = err?.code === 403 || /blocked|forbidden|initiate|chat not found/i.test(msg);
+    const nextStatus = isBlocked ? 'pending_claim' : 'failed';
+
+    await OrderModel.updateOne(
+      { orderId: order.orderId },
+      {
+        $set: {
+          deliveryStatus: nextStatus,
+          claimToken,
+          claimDeepLink,
+          deliveryError: msg,
+          ...(opts.isRedelivery ? { lastRedeliveryAt: new Date() } : {}),
+        },
+        ...(opts.isRedelivery ? { $inc: { redeliveryCount: 1 } } : {}),
+      }
+    );
+
+    return { deliveryStatus: nextStatus, claimDeepLink, error: msg };
+  }
 }
 
 // ============================================================
@@ -309,17 +559,20 @@ function verifyToken(token: string | undefined): boolean {
     if (!crypto.timingSafeEqual(Buffer.from(s), Buffer.from(expected))) return false;
     const payload = JSON.parse(Buffer.from(p, 'base64url').toString('utf8'));
     return payload.role === 'admin' && Date.now() < payload.exp;
-  } catch { return false; }
+  } catch {
+    return false;
+  }
 }
 
 function requireAdmin(req: any, res: any, next: any) {
-  const token = req.cookies?.[SESSION_COOKIE] || req.headers.authorization?.replace(/^Bearer\s+/i, '');
+  const token =
+    req.cookies?.[SESSION_COOKIE] || req.headers.authorization?.replace(/^Bearer\s+/i, '');
   if (!verifyToken(token)) return res.status(401).json({ error: 'Unauthorized' });
   next();
 }
 
 // ============================================================
-// TELEGRAM ONE-TIME INVITE LINK GENERATOR
+// TELEGRAM ONE-TIME INVITE LINK GENERATOR (Backup)
 // ============================================================
 async function generateTelegramInviteLink(
   channelId: string,
@@ -327,15 +580,7 @@ async function generateTelegramInviteLink(
 ): Promise<string | null> {
   try {
     const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN;
-    if (!BOT_TOKEN) {
-      console.error('[TELEGRAM] TELEGRAM_BOT_TOKEN not configured');
-      return null;
-    }
-
-    if (!channelId) {
-      console.error('[TELEGRAM] Channel ID is empty');
-      return null;
-    }
+    if (!BOT_TOKEN || !channelId) return null;
 
     let chatId = channelId.trim();
     if (!chatId.startsWith('@') && !chatId.startsWith('-')) {
@@ -356,16 +601,9 @@ async function generateTelegramInviteLink(
     );
 
     const data: any = await response.json();
-
-    if (!data.ok) {
-      console.error('[TELEGRAM] API error:', data.description);
-      return null;
-    }
-
-    console.log('[TELEGRAM] One-time link created for', orderId, ':', data.result.invite_link);
+    if (!data.ok) return null;
     return data.result.invite_link;
-  } catch (err: any) {
-    console.error('[TELEGRAM] Invite generation failed:', err.message);
+  } catch {
     return null;
   }
 }
@@ -455,11 +693,7 @@ function detectProvider(from: string): 'famapp' | 'fampay' | 'slice' | 'unknown'
 function isAllowedSender(rawFrom: string, allowedSenders: string[]): boolean {
   const senderLower = (rawFrom || '').toLowerCase();
   if (!senderLower || !senderLower.includes('@')) return false;
-  for (const allowed of allowedSenders) {
-    const al = (allowed || '').toLowerCase().trim();
-    if (al && senderLower.includes(al)) return true;
-  }
-  return false;
+  return allowedSenders.some((allowed) => senderLower.includes(allowed.toLowerCase().trim()));
 }
 
 function isGmailConfigured(): boolean {
@@ -584,14 +818,18 @@ async function fetchEmailsFromSingleAccount(acc: GmailAccountConfig, limit: numb
             date: parsed.date || new Date(),
             uid: (msg as any).uid,
           });
-        } catch { /* skip bad email */ }
+        } catch {
+          // skip bad email
+        }
       }
     } finally {
       lock.release();
     }
     await client.logout();
   } catch (err: any) {
-    try { await client.logout(); } catch {}
+    try {
+      await client.logout();
+    } catch {}
     console.warn(`[IMAP ${acc.user}] Fetch failed:`, err.message);
   }
 
@@ -647,7 +885,9 @@ async function testGmailImapConnection() {
       anyConnected = true;
       statuses.push(`${acc.label} (${acc.user}): ${exists} msgs`);
     } catch (err: any) {
-      try { await client.logout(); } catch {}
+      try {
+        await client.logout();
+      } catch {}
       statuses.push(`${acc.label} (${acc.user}): FAILED (${err.message})`);
     }
   }
@@ -659,7 +899,7 @@ async function testGmailImapConnection() {
   };
 }
 
-// Manual-UTR verification helper: verifies a single 12-digit UTR against alerts + blocks duplicates + flags risk
+// Manual-UTR verification + automatic Telegram Bot DM pack delivery
 async function verifySingleOrderByUtr(order: any, utr: string) {
   await connectDB();
 
@@ -683,7 +923,6 @@ async function verifySingleOrderByUtr(order: any, utr: string) {
     };
   }
 
-  // One-time use enforcement: check if this UTR is already verified on any other order
   const existingOrderWithUtr = await OrderModel.findOne({
     orderId: { $ne: order.orderId },
     status: 'verified',
@@ -704,7 +943,7 @@ async function verifySingleOrderByUtr(order: any, utr: string) {
         verified: false,
         code: 'DUPLICATE_UTR',
         utrFlag: 'duplicate',
-        message: 'Yeh UTR pehle hi kisi order mein use ho chuka hai. Ek UTR se sirf ek baar link ban sakta hai.',
+        message: 'Yeh UTR pehle hi kisi order mein use ho chuka hai.',
       },
     };
   }
@@ -712,27 +951,25 @@ async function verifySingleOrderByUtr(order: any, utr: string) {
   const suspiciousPattern = isSuspiciousUtrPattern(cleanUtr);
 
   if (order.status === 'verified') {
-    let inviteLink = order.telegramInviteLink;
-    if (!inviteLink) {
-      const movie = await MovieModel.findOne({ id: order.movieId }).lean();
-      if (movie?.telegramChannelId) {
-        inviteLink = (await generateTelegramInviteLink(movie.telegramChannelId, order.orderId)) || undefined;
-        if (inviteLink) {
-          order.telegramInviteLink = inviteLink;
-          order.telegramInviteGeneratedAt = new Date();
-          await order.save();
-        }
-      }
-    }
+    const delivery =
+      order.deliveryStatus === 'delivered'
+        ? { deliveryStatus: 'delivered', claimDeepLink: order.claimDeepLink }
+        : await deliverPackToTelegramDm(order);
+
+    const refreshed = await OrderModel.findOne({ orderId: order.orderId }).lean();
     return {
       status: 200,
       body: {
         success: true,
         verified: true,
-        message: 'Payment verify ho gaya! Aapka Telegram channel link taiyar hai.',
-        telegramInviteLink: inviteLink,
+        message:
+          delivery.deliveryStatus === 'delivered'
+            ? 'Payment verified! All-in-one pack sent to your Telegram DM.'
+            : 'Payment verified! Open @Premium_MembershipXBot to claim your pack.',
+        deliveryStatus: delivery.deliveryStatus,
+        claimDeepLink: delivery.claimDeepLink,
         maskedUtr: order.maskedUtr || maskUtrCode(cleanUtr),
-        order: order.toObject ? order.toObject() : order,
+        order: sanitizeOrderForPublic(refreshed || order),
       },
     };
   }
@@ -744,7 +981,7 @@ async function verifySingleOrderByUtr(order: any, utr: string) {
         success: false,
         verified: false,
         code: 'IMAP_ERROR',
-        message: 'Verification system abhi busy hai. Thodi der baad dubara try karein ya Support Team se contact karein.',
+        message: 'Verification system abhi busy hai. Thodi der baad dubara try karein.',
       },
     };
   }
@@ -801,26 +1038,23 @@ async function verifySingleOrderByUtr(order: any, utr: string) {
         verified: false,
         code: 'UTR_NOT_FOUND',
         utrFlag: order.utrFlag,
-        message: `UTR ${maskUtrCode(cleanUtr)} (₹${expectedAmount}) match nahi hua. Payment complete karke sahi 12-digit UTR dubara enter karein.`,
+        message: `UTR ${maskUtrCode(cleanUtr)} (₹${expectedAmount}) match nahi hua.`,
       },
     };
   }
 
-  let inviteLink = order.telegramInviteLink;
-  if (!inviteLink) {
-    const movie = await MovieModel.findOne({ id: order.movieId }).lean();
-    if (movie?.telegramChannelId) {
-      inviteLink = (await generateTelegramInviteLink(movie.telegramChannelId, order.orderId)) || undefined;
-    }
-  }
-
   const now = new Date();
+  const claimToken = order.claimToken || `claim_${order.orderId}_${crypto.randomBytes(2).toString('hex')}`;
+  const claimDeepLink = `https://t.me/${BOT_HANDLE}?start=${encodeURIComponent(claimToken)}`;
+
   order.status = 'verified';
   order.userUtr = cleanUtr;
   order.matchedUtr = cleanUtr;
   order.maskedUtr = maskUtrCode(cleanUtr);
   order.utrSubmittedAt = now;
   order.verifiedAt = now;
+  order.claimToken = claimToken;
+  order.claimDeepLink = claimDeepLink;
   order.utrFlag = suspiciousPattern ? 'suspicious' : 'none';
   order.utrFlagReason = suspiciousPattern || '';
   order.matchedAmountRupees = matchedParsed.amount ?? expectedAmount;
@@ -829,27 +1063,29 @@ async function verifySingleOrderByUtr(order: any, utr: string) {
     order.fampayTxnId = matchedParsed.fampayTxnId;
   }
   order.verificationReason = `Verified via manual UTR ${maskUtrCode(cleanUtr)} matching ${detectProvider(matchedEmail.from)} alert.`;
-  if (inviteLink) {
-    order.telegramInviteLink = inviteLink;
-    order.telegramInviteGeneratedAt = now;
-  }
 
   await order.save();
+
+  const delivery = await deliverPackToTelegramDm(order);
+  const refreshed = await OrderModel.findOne({ orderId: order.orderId }).lean();
 
   return {
     status: 200,
     body: {
       success: true,
       verified: true,
-      message: 'Payment verify ho gaya! Aapka Telegram channel link taiyar hai.',
-      telegramInviteLink: order.telegramInviteLink,
+      message:
+        delivery.deliveryStatus === 'delivered'
+          ? 'Payment verified! All-in-one pack (480p, 720p, 1080p + all languages) sent to your Telegram DM.'
+          : 'Payment verified! Open @Premium_MembershipXBot to claim your pack.',
+      deliveryStatus: delivery.deliveryStatus,
+      claimDeepLink: delivery.claimDeepLink,
       maskedUtr: order.maskedUtr,
-      order: order.toObject(),
+      order: sanitizeOrderForPublic(refreshed || order),
     },
   };
 }
 
-// Scan helper for orders that already have a submitted 12-digit userUtr
 async function runPaymentVerificationScan(limit: number = 20) {
   const start = Date.now();
   const details: any[] = [];
@@ -931,6 +1167,58 @@ async function runPaymentVerificationScan(limit: number = 20) {
 }
 
 // ============================================================
+// TELEGRAM BOT WEBHOOK (/start claim_<ORDER_ID>)
+// ============================================================
+app.post('/api/telegram/webhook', async (req, res) => {
+  try {
+    const update = req.body || {};
+    const msg = update.message;
+    if (!msg?.text || !msg?.chat?.id) {
+      return res.json({ ok: true });
+    }
+
+    const chatId = String(msg.chat.id);
+    const text = String(msg.text).trim();
+
+    if (text.startsWith('/start')) {
+      const payload = text.replace(/^\/start\s*/i, '').trim();
+      if (payload.startsWith('claim_')) {
+        await connectDB();
+        const order = await OrderModel.findOne({
+          $or: [{ claimToken: payload }, { claimToken: new RegExp(`^${payload}`) }],
+        });
+
+        if (!order || order.status !== 'verified') {
+          await callTelegramBotApi('sendMessage', {
+            chat_id: chatId,
+            text: 'Claim link invalid or order is not verified yet. Check My Orders in FlixVault.',
+          });
+          return res.json({ ok: true });
+        }
+
+        order.telegramUserId = chatId;
+        await order.save();
+        await deliverPackToTelegramDm(order);
+        return res.json({ ok: true });
+      }
+
+      await callTelegramBotApi('sendMessage', {
+        chat_id: chatId,
+        text:
+          `🎬 Welcome to *FlixVault*!\n` +
+          `Open the Mini App to buy ₹19 all-in-one movie packs (480p • 720p • 1080p + all languages).`,
+        parse_mode: 'Markdown',
+      });
+    }
+
+    res.json({ ok: true });
+  } catch (err: any) {
+    console.error('[TG WEBHOOK]', err.message);
+    res.json({ ok: true });
+  }
+});
+
+// ============================================================
 // HEALTH
 // ============================================================
 app.get('/api/health', async (_req, res) => {
@@ -952,6 +1240,7 @@ app.get('/api/health', async (_req, res) => {
     },
     telegram: {
       botConfigured: !!process.env.TELEGRAM_BOT_TOKEN,
+      botHandle: `@${BOT_HANDLE}`,
     },
     gmail: {
       configured: isGmailConfigured(),
@@ -966,15 +1255,33 @@ app.get('/api/health', async (_req, res) => {
 });
 
 // ============================================================
-// PUBLIC ROUTES
+// PUBLIC ROUTES (Strips admin-only deliveryCode)
 // ============================================================
-app.get('/api/movies', async (_req, res) => {
+app.get('/api/movies', async (req, res) => {
   try {
     await connectDB();
+    const lang = String(req.query?.language || '').trim().toLowerCase();
+    const search = String(req.query?.search || '').trim().toLowerCase();
+
     const movies = await MovieModel.find({ isEnabled: { $ne: false } })
       .sort({ isFeatured: -1, createdAt: -1 })
       .lean();
-    res.json({ movies, storage: 'mongodb' });
+
+    const filtered = movies
+      .filter((m: any) => {
+        if (lang && lang !== 'all') {
+          const langs: string[] = Array.isArray(m.languages) ? m.languages : [];
+          if (!langs.some((l) => String(l).toLowerCase().includes(lang))) return false;
+        }
+        if (search) {
+          const hay = `${m.title || ''} ${m.tagline || ''} ${(m.genres || []).join(' ')}`.toLowerCase();
+          if (!hay.includes(search)) return false;
+        }
+        return true;
+      })
+      .map(sanitizePublicMovie);
+
+    res.json({ movies: filtered, storage: 'mongodb' });
   } catch (err: any) {
     console.error('[MOVIES] Error:', err.message);
     res.status(500).json({ error: 'Failed to load movies' });
@@ -1003,8 +1310,11 @@ app.get('/api/languages', (_req, res) => {
 app.get('/api/settings', async (_req, res) => {
   try {
     await connectDB();
-    const settings = await SettingsModel.findOne({ key: 'global' }).lean();
-    res.json(settings || { featuredMovieId: '', storefrontMaxTitles: 5 });
+    const settings: any = await SettingsModel.findOne({ key: 'global' }).lean();
+    res.json({
+      ...(settings || { featuredMovieId: '', storefrontMaxTitles: 5 }),
+      botHandle: `@${BOT_HANDLE}`,
+    });
   } catch (err: any) {
     console.error('[SETTINGS] Error:', err.message);
     res.status(500).json({ error: 'Failed to load settings' });
@@ -1018,13 +1328,15 @@ app.get('/api/settings/announcement', async (_req, res) => {
     const announcement = (settings as any)?.announcement;
     res.json({
       success: true,
-      text: announcement?.text || '📢 Welcome to FlixVault — Buy any movie for just ₹19! Instant Telegram delivery. Support: @Owner_helpbot',
+      text:
+        announcement?.text ||
+        `📢 FlixVault All-in-One Pack ₹19 (480p/720p/1080p + All Languages) · DM Delivery: @${BOT_HANDLE}`,
       enabled: announcement?.enabled !== false,
     });
-  } catch (err: any) {
+  } catch {
     res.json({
       success: true,
-      text: '📢 Welcome to FlixVault — Instant Telegram delivery. Support: @Owner_helpbot',
+      text: `📢 FlixVault Instant Telegram DM Delivery · @${BOT_HANDLE}`,
       enabled: true,
     });
   }
@@ -1048,66 +1360,126 @@ app.get('/api/movies/:id/poster', async (req, res) => {
 });
 
 // ============================================================
-// ORDER ROUTES (Fixed Amount + Multi-QR + Manual UTR Verify)
+// WATCHLIST & REFERRAL CREDITS
+// ============================================================
+app.post('/api/user/watchlist/toggle', async (req, res) => {
+  try {
+    await connectDB();
+    const { telegramUserId, telegramUsername } = extractTelegramUser(req);
+    const movieId = String(req.body?.movieId || '').trim();
+    if (!telegramUserId || !movieId) {
+      return res.json({ success: true, watchlist: [] });
+    }
+
+    let profile: any = await UserProfileModel.findOne({ telegramUserId });
+    if (!profile) {
+      profile = new UserProfileModel({
+        telegramUserId,
+        telegramUsername,
+        watchlist: [movieId],
+        referralCode: `REF${telegramUserId.slice(-6)}`,
+      });
+    } else {
+      const set = new Set<string>(profile.watchlist || []);
+      if (set.has(movieId)) set.delete(movieId);
+      else set.add(movieId);
+      profile.watchlist = Array.from(set);
+      if (telegramUsername) profile.telegramUsername = telegramUsername;
+    }
+    await profile.save();
+    res.json({ success: true, watchlist: profile.watchlist });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/user/credits', async (req, res) => {
+  try {
+    await connectDB();
+    const { telegramUserId } = extractTelegramUser(req);
+    if (!telegramUserId) {
+      return res.json({ success: true, creditBalance: 0, referralCount: 0 });
+    }
+    const profile: any = await UserProfileModel.findOne({ telegramUserId }).lean();
+    res.json({
+      success: true,
+      creditBalance: Number(profile?.creditBalance || 0),
+      referralCode: profile?.referralCode || `REF${telegramUserId.slice(-6)}`,
+      referralCount: Number(profile?.referralCount || 0),
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ============================================================
+// ORDER ROUTES (Fixed Pack Amount + Dual QR + Bot DM Auto-Delivery)
 // ============================================================
 app.post('/api/orders/create', async (req, res) => {
   try {
     await connectDB();
-    const { movieId, qrId } = req.body || {};
+    const { movieId, qrId, packId, creditApplied } = req.body || {};
+    const { telegramUserId, telegramUsername } = extractTelegramUser(req);
     if (!movieId) return res.status(400).json({ error: 'movieId is required' });
 
     const movie = await MovieModel.findOne({ id: movieId }).lean();
     if (!movie) {
-      return res.status(404).json({ error: `Movie ${movieId} not found. Please save movies from admin panel first.` });
+      return res.status(404).json({ error: `Movie ${movieId} not found.` });
     }
 
     const settings: any = await SettingsModel.findOne({ key: 'global' }).lean();
     const configuredQrs = Array.isArray(settings?.upiConfig?.qrOptions)
-      ? settings.upiConfig.qrOptions.filter((q: any) => q && q.enabled !== false && q.upiVpa)
+      ? settings.upiConfig.qrOptions.filter((q: any) => q && q.enabled !== false && q.upiVpa).slice(0, 2)
       : [];
 
     const chosenQr =
       (qrId && configuredQrs.find((q: any) => q.id === qrId)) ||
       configuredQrs[0] || {
-        id: qrId || 'qr-1',
-        label: 'Payment QR 1',
+        id: qrId || 'slice',
+        label: 'Slice QR',
         upiVpa: settings?.upiConfig?.upiVpa || process.env.UPI_VPA || 'flixvault@upi',
         payeeName: settings?.upiConfig?.payeeName || 'FlixVault Cinema',
       };
 
-    // STRICT FIXED AMOUNT (no random paise adjustment)
     const fixedPrice = extractFixedPrice(movie);
-    const payableAmount = fixedPrice;
+    const safeCredit = Math.max(0, Math.min(Number(creditApplied || 0), Math.max(0, fixedPrice - 1)));
+    const payableAmount = Number(Math.max(1, fixedPrice - safeCredit).toFixed(2));
 
-    const orderId = `FLX-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+    const orderId = `FLX-${Date.now().toString(36).toUpperCase()}-${Math.random()
+      .toString(36)
+      .slice(2, 6)
+      .toUpperCase()}`;
+    const claimToken = `claim_${orderId}_${crypto.randomBytes(2).toString('hex')}`;
+    const claimDeepLink = `https://t.me/${BOT_HANDLE}?start=${encodeURIComponent(claimToken)}`;
     const expiresAt = new Date(Date.now() + 15 * 60 * 1000);
 
     const amountStr = payableAmount.toFixed(2);
     const cleanPayeeName = String(chosenQr.payeeName || settings?.upiConfig?.payeeName || 'FlixVault Cinema')
       .trim()
       .replace(/\s+/g, '_');
-    const cleanVpa = String(chosenQr.upiVpa || settings?.upiConfig?.upiVpa || process.env.UPI_VPA || 'flixvault@upi').trim();
+    const cleanVpa = String(
+      chosenQr.upiVpa || settings?.upiConfig?.upiVpa || process.env.UPI_VPA || 'flixvault@upi'
+    ).trim();
     const cleanOrderId = orderId.replace(/[^A-Za-z0-9-]/g, '');
     const upiString = `upi://pay?pa=${cleanVpa}&pn=${cleanPayeeName}&am=${amountStr}&cu=INR&tn=${cleanOrderId}`;
-
-    let telegramInviteLink: string | undefined;
-    if (movie.telegramChannelId) {
-      const link = await generateTelegramInviteLink(movie.telegramChannelId, orderId);
-      if (link) {
-        telegramInviteLink = link;
-        console.log('[ORDER] Telegram link pre-generated for', orderId);
-      }
-    }
 
     const order = new OrderModel({
       orderId,
       movieId: movie.id,
       movieTitle: movie.title,
+      packId: packId || 'all_in_one_pack',
+      packLabel: '480p + 720p + 1080p All Languages',
       originalPrice: fixedPrice,
+      creditApplied: safeCredit,
       payableAmount,
-      discountAmount: 0,
+      discountAmount: safeCredit,
       status: 'pending',
-      selectedQrId: chosenQr.id || 'qr-1',
+      selectedQrId: chosenQr.id || 'slice',
+      telegramUserId,
+      telegramUsername,
+      deliveryStatus: 'pending',
+      claimToken,
+      claimDeepLink,
       expiresAt,
       utrFlag: 'none',
       utrFlagReason: '',
@@ -1116,27 +1488,22 @@ app.post('/api/orders/create', async (req, res) => {
       qrString: upiString,
       upiPaymentUri: upiString,
       upiPayeeName: cleanPayeeName,
-      telegramInviteLink,
-      telegramInviteGeneratedAt: telegramInviteLink ? new Date() : undefined,
     });
     await order.save();
 
-    const orderPayload: any = order.toObject();
-    delete orderPayload.telegramInviteLink;
-
-    res.json({ success: true, order: orderPayload });
+    res.json({ success: true, order: sanitizeOrderForPublic(order) });
   } catch (err: any) {
     console.error('[ORDER CREATE]', err.message);
     res.status(500).json({ error: err.message || 'Failed to create order' });
   }
 });
 
-// Manual UTR verification endpoint (supports both /orders/:orderId/verify-utr and /orders/submit-utr)
 async function handleVerifyUtrRoute(req: any, res: any) {
   try {
     await connectDB();
     const orderId = String(req.params?.orderId || req.body?.orderId || '').trim();
     const rawUtr = req.body?.utr ?? req.body?.userUtr ?? '';
+    const { telegramUserId, telegramUsername } = extractTelegramUser(req);
 
     if (!orderId) {
       return res.status(400).json({ success: false, verified: false, message: 'orderId is required' });
@@ -1145,6 +1512,12 @@ async function handleVerifyUtrRoute(req: any, res: any) {
     const order = await OrderModel.findOne({ orderId });
     if (!order) {
       return res.status(404).json({ success: false, verified: false, message: 'Order not found' });
+    }
+
+    if (telegramUserId && !order.telegramUserId) {
+      order.telegramUserId = telegramUserId;
+      if (telegramUsername) order.telegramUsername = telegramUsername;
+      await order.save();
     }
 
     const outcome = await verifySingleOrderByUtr(order, rawUtr);
@@ -1163,6 +1536,36 @@ async function handleVerifyUtrRoute(req: any, res: any) {
 app.post('/api/orders/:orderId/verify-utr', handleVerifyUtrRoute);
 app.post('/api/orders/submit-utr', handleVerifyUtrRoute);
 
+app.post('/api/orders/:orderId/redeliver', async (req, res) => {
+  try {
+    await connectDB();
+    const order = await OrderModel.findOne({ orderId: req.params.orderId });
+    if (!order) return res.status(404).json({ error: 'Order not found' });
+    if (order.status !== 'verified') {
+      return res.status(400).json({ error: 'Order is not verified yet' });
+    }
+
+    const { telegramUserId } = extractTelegramUser(req);
+    if (telegramUserId && !order.telegramUserId) {
+      order.telegramUserId = telegramUserId;
+      await order.save();
+    }
+
+    const result = await deliverPackToTelegramDm(order, { isRedelivery: true });
+    res.json({
+      success: result.deliveryStatus !== 'rate_limited',
+      deliveryStatus: result.deliveryStatus,
+      claimUrl: result.claimDeepLink,
+      message:
+        result.deliveryStatus === 'delivered'
+          ? 'All-in-one pack re-sent to your Telegram DM!'
+          : result.error || 'Open @Premium_MembershipXBot to claim your pack.',
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Redelivery failed' });
+  }
+});
+
 app.get('/api/orders/:orderId', async (req, res) => {
   try {
     await connectDB();
@@ -1174,48 +1577,43 @@ app.get('/api/orders/:orderId', async (req, res) => {
       await order.save();
     }
 
-    const orderObj: any = order.toObject();
-    orderObj.upiPaymentUri = orderObj.upiPaymentUri || orderObj.qrString;
-    orderObj.upiPayeeName = orderObj.upiPayeeName || orderObj.payeeName;
-
-    if (orderObj.status !== 'verified') {
-      delete orderObj.telegramInviteLink;
-    }
-
-    res.json(orderObj);
+    res.json(sanitizeOrderForPublic(order));
   } catch (err: any) {
     res.status(500).json({ error: 'Failed to load order' });
   }
 });
 
 // ============================================================
-// ORDER RECOVERY
+// ORDER RECOVERY (by orderIds, telegramUserId, or 12-digit UTR)
 // ============================================================
 app.post('/api/orders/recover', async (req, res) => {
   try {
     await connectDB();
-    const { orderIds } = req.body || {};
+    const { orderIds, utr } = req.body || {};
+    const { telegramUserId } = extractTelegramUser(req);
 
-    if (!Array.isArray(orderIds) || orderIds.length === 0) {
-      return res.status(400).json({ error: 'orderIds array is required' });
+    const clauses: any[] = [];
+    if (Array.isArray(orderIds) && orderIds.length > 0) {
+      clauses.push({ orderId: { $in: orderIds.slice(0, 20) } });
+    }
+    if (telegramUserId) {
+      clauses.push({ telegramUserId });
+    }
+    const cleanUtr = normalizeUtr(utr);
+    if (/^\d{12}$/.test(cleanUtr)) {
+      clauses.push({ $or: [{ matchedUtr: cleanUtr }, { userUtr: cleanUtr }] });
     }
 
-    const limitedIds = orderIds.slice(0, 20);
+    if (clauses.length === 0) {
+      return res.json({ success: true, orders: [], count: 0 });
+    }
 
-    const orders = await OrderModel.find({
-      orderId: { $in: limitedIds },
-    }).lean();
+    const orders = await OrderModel.find({ $or: clauses })
+      .sort({ createdAt: -1 })
+      .limit(30)
+      .lean();
 
-    const sanitized = orders.map((o: any) => {
-      const obj: any = { ...o };
-      obj.upiPaymentUri = obj.upiPaymentUri || obj.qrString;
-      obj.upiPayeeName = obj.upiPayeeName || obj.payeeName;
-      if (obj.status !== 'verified') {
-        delete obj.telegramInviteLink;
-      }
-      return obj;
-    });
-
+    const sanitized = orders.map(sanitizeOrderForPublic);
     res.json({ success: true, orders: sanitized, count: sanitized.length });
   } catch (err: any) {
     console.error('[ORDER RECOVER] Error:', err.message);
@@ -1227,21 +1625,17 @@ app.post('/api/orders/recover', async (req, res) => {
 // EXTERNAL CRON ENDPOINT
 // ============================================================
 app.all('/api/cron/verify-payments', async (req, res) => {
-  const secretFromQuery = req.query.secret;
-  const secretFromHeader = req.headers['x-cron-secret'];
-  const providedSecret = secretFromQuery || secretFromHeader;
+  const providedSecret = req.query.secret || req.headers['x-cron-secret'];
   const expectedSecret = process.env.CRON_SECRET;
 
   if (!expectedSecret) {
     return res.status(500).json({ error: 'CRON_SECRET not configured on server' });
   }
-
   if (providedSecret !== expectedSecret) {
     return res.status(401).json({ error: 'Unauthorized — invalid cron secret' });
   }
 
   try {
-    console.log('[CRON] Triggered by external service');
     const result = await runPaymentVerificationScan(30);
     res.json({
       success: true,
@@ -1250,12 +1644,7 @@ app.all('/api/cron/verify-payments', async (req, res) => {
       triggeredAt: new Date().toISOString(),
     });
   } catch (err: any) {
-    console.error('[CRON] Verify failed:', err.message);
-    res.status(500).json({
-      success: false,
-      error: err.message,
-      triggeredBy: 'external-cron',
-    });
+    res.status(500).json({ success: false, error: err.message });
   }
 });
 
@@ -1283,7 +1672,8 @@ app.post('/api/auth/login', (req, res) => {
 });
 
 app.get('/api/auth/me', (req, res) => {
-  const token = req.cookies?.[SESSION_COOKIE] || req.headers.authorization?.replace(/^Bearer\s+/i, '');
+  const token =
+    req.cookies?.[SESSION_COOKIE] || req.headers.authorization?.replace(/^Bearer\s+/i, '');
   res.json({ authenticated: verifyToken(token) });
 });
 
@@ -1313,10 +1703,14 @@ app.post('/api/admin/movies', requireAdmin, async (req, res) => {
     if (!data.synopsis?.trim()) return res.status(400).json({ error: 'Synopsis required' });
 
     const id = data.id || `mv-${Date.now().toString().slice(-6)}`;
+    const deliveryCode =
+      typeof data.deliveryCode === 'string' && data.deliveryCode.trim()
+        ? data.deliveryCode.trim().toUpperCase()
+        : generateFlxCode();
 
     const movie = await MovieModel.findOneAndUpdate(
       { id },
-      { ...data, id },
+      { ...data, id, deliveryCode },
       { new: true, upsert: true, setDefaultsOnInsert: true }
     );
 
@@ -1330,12 +1724,34 @@ app.post('/api/admin/movies', requireAdmin, async (req, res) => {
 app.put('/api/admin/movies/:id', requireAdmin, async (req, res) => {
   try {
     await connectDB();
+    const existing: any = await MovieModel.findOne({ id: req.params.id }).lean();
+    const deliveryCode =
+      typeof req.body?.deliveryCode === 'string' && req.body.deliveryCode.trim()
+        ? req.body.deliveryCode.trim().toUpperCase()
+        : existing?.deliveryCode || generateFlxCode();
+
     const movie = await MovieModel.findOneAndUpdate(
       { id: req.params.id },
-      { ...req.body, id: req.params.id },
+      { ...req.body, id: req.params.id, deliveryCode },
       { new: true, upsert: true, setDefaultsOnInsert: true }
     );
     res.json({ success: true, movie });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/admin/movies/:id/regenerate-code', requireAdmin, async (req, res) => {
+  try {
+    await connectDB();
+    const newCode = generateFlxCode();
+    const movie = await MovieModel.findOneAndUpdate(
+      { id: req.params.id },
+      { $set: { deliveryCode: newCode } },
+      { new: true }
+    );
+    if (!movie) return res.status(404).json({ error: 'Movie not found' });
+    res.json({ success: true, deliveryCode: newCode, movie });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
@@ -1351,7 +1767,7 @@ app.delete('/api/admin/movies/:id', requireAdmin, async (req, res) => {
       try {
         const bucket = getBucket();
         await bucket.delete(new mongoose.Types.ObjectId(movie.posterStorageId));
-      } catch (e) { /* ignore */ }
+      } catch {}
     }
 
     await MovieModel.deleteOne({ id: req.params.id });
@@ -1397,46 +1813,40 @@ app.post('/api/admin/movies/:id/poster', requireAdmin, async (req, res) => {
   try {
     await connectDB();
 
-    const { imageBase64, filename, contentType } = req.body || {};
-    if (!imageBase64) {
-      return res.status(400).json({ error: 'No image data provided' });
-    }
+    const { imageBase64, contentType } = req.body || {};
+    if (!imageBase64) return res.status(400).json({ error: 'No image data provided' });
 
     const allowed = ['image/jpeg', 'image/png', 'image/webp'];
     const ct = contentType || 'image/jpeg';
-    if (!allowed.includes(ct)) {
-      return res.status(400).json({ error: 'Only JPG/PNG/WEBP allowed' });
-    }
+    if (!allowed.includes(ct)) return res.status(400).json({ error: 'Only JPG/PNG/WEBP allowed' });
 
     const base64Data = String(imageBase64).replace(/^data:image\/\w+;base64,/, '');
     const buffer = Buffer.from(base64Data, 'base64');
-
-    if (buffer.length > 5 * 1024 * 1024) {
-      return res.status(400).json({ error: 'Image too large (max 5MB)' });
-    }
+    if (buffer.length > 5 * 1024 * 1024) return res.status(400).json({ error: 'Image too large (max 5MB)' });
 
     let movie = await MovieModel.findOne({ id: req.params.id });
     if (!movie) {
-      console.log(`[POSTER] Auto-creating movie: ${req.params.id}`);
       movie = new MovieModel({
         id: req.params.id,
         title: req.params.id,
         synopsis: 'Auto-created on poster upload.',
         isEnabled: false,
         isFeatured: false,
+        deliveryCode: generateFlxCode(),
+        bundleFiles: [],
         genres: [],
         cast: [],
         year: new Date().getFullYear(),
         rating: 'U/A 13+',
         director: '',
-        priceSample: '₹149',
-        priceNumeric: 149,
-        resolution: '4K IMAX',
+        priceSample: '₹19',
+        priceNumeric: 19,
+        resolution: '1080p',
         audio: 'Dolby Atmos',
-        languages: [],
+        languages: ['Hindi', 'English'],
         posterAspectRatio: '2:3',
         accessType: 'pay_per_movie',
-        accessLabel: 'Pay per Movie',
+        accessLabel: 'All-in-One Pack · ₹19',
         artwork: {
           bgGradient: 'from-violet-950 to-black',
           glowColor: '#a855f7',
@@ -1451,7 +1861,7 @@ app.post('/api/admin/movies/:id/poster', requireAdmin, async (req, res) => {
       try {
         const bucket = getBucket();
         await bucket.delete(new mongoose.Types.ObjectId(movie.posterStorageId));
-      } catch (e) { /* ignore */ }
+      } catch {}
     }
 
     const bucket = getBucket();
@@ -1480,7 +1890,6 @@ app.post('/api/admin/movies/:id/poster', requireAdmin, async (req, res) => {
       message: 'Poster uploaded successfully',
     });
   } catch (err: any) {
-    console.error('[POSTER UPLOAD]', err.message);
     res.status(500).json({ error: err.message || 'Poster upload failed' });
   }
 });
@@ -1495,7 +1904,7 @@ app.delete('/api/admin/movies/:id/poster', requireAdmin, async (req, res) => {
       try {
         const bucket = getBucket();
         await bucket.delete(new mongoose.Types.ObjectId(movie.posterStorageId));
-      } catch (e) { /* ignore */ }
+      } catch {}
     }
 
     movie.posterStorageId = '';
@@ -1557,13 +1966,12 @@ app.put('/api/admin/settings/announcement', requireAdmin, async (req, res) => {
     );
     res.json({ success: true, announcement: (settings as any)?.announcement });
   } catch (err: any) {
-    console.error('[ANNOUNCEMENT SAVE]', err.message);
     res.status(500).json({ error: 'Failed to save announcement' });
   }
 });
 
 // ============================================================
-// ADMIN ORDERS
+// ADMIN ORDERS & MANUAL OVERRIDE + DM DELIVERY
 // ============================================================
 app.get('/api/admin/orders', requireAdmin, async (_req, res) => {
   try {
@@ -1592,6 +2000,33 @@ app.get('/api/admin/orders', requireAdmin, async (_req, res) => {
   }
 });
 
+app.post('/api/admin/orders/:orderId/verify-and-deliver', requireAdmin, async (req, res) => {
+  try {
+    await connectDB();
+    const { orderId } = req.params;
+    const order = await OrderModel.findOne({ orderId });
+    if (!order) return res.status(404).json({ error: 'Order not found' });
+
+    const cleanUtr = normalizeUtr(req.body?.utr || order.matchedUtr || order.userUtr) || 'MANUAL-ADMIN';
+    order.status = 'verified';
+    order.verifiedAt = new Date();
+    order.matchedUtr = cleanUtr;
+    order.maskedUtr = maskUtrCode(cleanUtr) || 'MANU****DMIN';
+    order.verificationReason = `Manually verified & delivered by admin: ${req.body?.note || 'Override'}`;
+    if (!order.claimToken) {
+      order.claimToken = `claim_${orderId}_${crypto.randomBytes(2).toString('hex')}`;
+      order.claimDeepLink = `https://t.me/${BOT_HANDLE}?start=${order.claimToken}`;
+    }
+    await order.save();
+
+    const delivery = await deliverPackToTelegramDm(order);
+    const fresh = await OrderModel.findOne({ orderId }).lean();
+    res.json({ success: true, delivery, order: fresh });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 app.post('/api/admin/orders/:orderId/verify-manual', requireAdmin, async (req, res) => {
   try {
     await connectDB();
@@ -1600,24 +2035,11 @@ app.post('/api/admin/orders/:orderId/verify-manual', requireAdmin, async (req, r
     if (!order) return res.status(404).json({ error: 'Order not found' });
 
     const cleanUtr = normalizeUtr(req.body?.utr) || 'MANUAL-ADMIN';
-    if (cleanUtr !== 'MANUAL-ADMIN') {
-      const dup = await OrderModel.findOne({
-        orderId: { $ne: orderId },
-        status: 'verified',
-        $or: [{ matchedUtr: cleanUtr }, { userUtr: cleanUtr }],
-      }).lean();
-      if (dup) {
-        return res.status(409).json({ error: 'Duplicate UTR already used on another order' });
-      }
-    }
-
     order.status = 'verified';
     order.verifiedAt = new Date();
     order.verificationReason = 'Manually verified by admin';
     order.matchedUtr = cleanUtr;
     order.maskedUtr = maskUtrCode(cleanUtr) || 'MANU****DMIN';
-    order.utrFlag = cleanUtr !== 'MANUAL-ADMIN' && isSuspiciousUtrPattern(cleanUtr) ? 'suspicious' : 'none';
-    order.utrFlagReason = order.utrFlag === 'suspicious' ? (isSuspiciousUtrPattern(cleanUtr) || '') : '';
 
     if (!order.telegramInviteLink) {
       const movie = await MovieModel.findOne({ id: order.movieId }).lean();
@@ -1631,64 +2053,10 @@ app.post('/api/admin/orders/:orderId/verify-manual', requireAdmin, async (req, r
     }
 
     await order.save();
+    await deliverPackToTelegramDm(order);
 
-    res.json({
-      success: true,
-      order: {
-        ...order.toObject(),
-        upiPaymentUri: order.qrString,
-        upiPayeeName: order.payeeName,
-      },
-    });
-  } catch (err: any) {
-    console.error('[MANUAL VERIFY]', err.message);
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.get('/api/admin/orders/:orderId/telegram-link', requireAdmin, async (req, res) => {
-  try {
-    await connectDB();
-    const order = await OrderModel.findOne({ orderId: req.params.orderId }).lean();
-    if (!order) return res.status(404).json({ error: 'Order not found' });
-
-    res.json({
-      success: true,
-      orderId: order.orderId,
-      status: order.status,
-      telegramInviteLink: (order as any).telegramInviteLink || null,
-      hasLink: !!(order as any).telegramInviteLink,
-    });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.post('/api/admin/orders/:orderId/generate-telegram-link', requireAdmin, async (req, res) => {
-  try {
-    await connectDB();
-    const order = await OrderModel.findOne({ orderId: req.params.orderId });
-    if (!order) return res.status(404).json({ error: 'Order not found' });
-
-    if (order.telegramInviteLink) {
-      return res.json({ success: true, telegramInviteLink: order.telegramInviteLink });
-    }
-
-    const movie = await MovieModel.findOne({ id: order.movieId }).lean();
-    if (!movie?.telegramChannelId) {
-      return res.status(400).json({ error: 'No Telegram channel configured for this movie' });
-    }
-
-    const link = await generateTelegramInviteLink(movie.telegramChannelId, order.orderId);
-    if (!link) {
-      return res.status(500).json({ error: 'Telegram API failed. Check TELEGRAM_BOT_TOKEN and bot admin permissions.' });
-    }
-
-    order.telegramInviteLink = link;
-    order.telegramInviteGeneratedAt = new Date();
-    await order.save();
-
-    res.json({ success: true, telegramInviteLink: link });
+    const fresh = await OrderModel.findOne({ orderId }).lean();
+    res.json({ success: true, order: fresh });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
@@ -1700,22 +2068,17 @@ app.post('/api/admin/orders/:orderId/generate-telegram-link', requireAdmin, asyn
 app.get('/api/admin/analytics', requireAdmin, async (_req, res) => {
   try {
     await connectDB();
-
     const allOrders = await OrderModel.find({}).lean();
-
     const uniqueMovieIds = Array.from(
       new Set(allOrders.map((o: any) => o.movieId).filter(Boolean))
     ) as string[];
-    const currentMovies = await MovieModel.find({
-      id: { $in: uniqueMovieIds },
-    }).lean();
+    const currentMovies = await MovieModel.find({ id: { $in: uniqueMovieIds } }).lean();
     const movieTitleMap: Record<string, string> = {};
     currentMovies.forEach((m: any) => {
       movieTitleMap[m.id] = m.title;
     });
 
     const movieMap: Record<string, any> = {};
-
     for (const order of allOrders) {
       const mId = order.movieId || 'unknown';
       if (!movieMap[mId]) {
@@ -1730,15 +2093,11 @@ app.get('/api/admin/analytics', requireAdmin, async (_req, res) => {
           uniqueBuyers: new Set<string>(),
         };
       }
-
       movieMap[mId].totalOrders++;
-
       if (order.status === 'verified') {
         movieMap[mId].verifiedOrders++;
         movieMap[mId].totalRevenue += Number(order.payableAmount) || 0;
-        if (order.matchedUtr) {
-          movieMap[mId].uniqueBuyers.add(order.matchedUtr);
-        }
+        if (order.matchedUtr) movieMap[mId].uniqueBuyers.add(order.matchedUtr);
       } else if (order.status === 'pending') {
         movieMap[mId].pendingOrders++;
       } else if (order.status === 'expired') {
@@ -1746,20 +2105,21 @@ app.get('/api/admin/analytics', requireAdmin, async (_req, res) => {
       }
     }
 
-    const perMovie = Object.values(movieMap).map((m: any) => ({
-      movieId: m.movieId,
-      movieTitle: m.movieTitle,
-      totalOrders: m.totalOrders,
-      verifiedOrders: m.verifiedOrders,
-      pendingOrders: m.pendingOrders,
-      expiredOrders: m.expiredOrders,
-      totalRevenue: Math.round(m.totalRevenue * 100) / 100,
-      uniqueBuyers: m.uniqueBuyers.size,
-    }));
+    const perMovie = Object.values(movieMap)
+      .map((m: any) => ({
+        movieId: m.movieId,
+        movieTitle: m.movieTitle,
+        totalOrders: m.totalOrders,
+        verifiedOrders: m.verifiedOrders,
+        pendingOrders: m.pendingOrders,
+        expiredOrders: m.expiredOrders,
+        totalRevenue: Math.round(m.totalRevenue * 100) / 100,
+        uniqueBuyers: m.uniqueBuyers.size,
+      }))
+      .sort((a: any, b: any) => b.totalRevenue - a.totalRevenue);
 
-    perMovie.sort((a: any, b: any) => b.totalRevenue - a.totalRevenue);
-
-    const summary = {
+    res.json({
+      success: true,
       totalRevenue: perMovie.reduce((sum: number, m: any) => sum + m.totalRevenue, 0),
       totalOrders: allOrders.length,
       totalVerifiedOrders: allOrders.filter((o: any) => o.status === 'verified').length,
@@ -1767,18 +2127,12 @@ app.get('/api/admin/analytics', requireAdmin, async (_req, res) => {
       totalExpiredOrders: allOrders.filter((o: any) => o.status === 'expired').length,
       perMovie,
       lastUpdated: new Date().toISOString(),
-    };
-
-    res.json({ success: true, ...summary });
+    });
   } catch (err: any) {
-    console.error('[ANALYTICS] Error:', err.message);
     res.status(500).json({ error: 'Failed to load analytics' });
   }
 });
 
-// ============================================================
-// MANUAL PAYMENT VERIFICATION (from admin panel button)
-// ============================================================
 app.post('/api/admin/orders/verify-payments', requireAdmin, async (req, res) => {
   try {
     const limit = parseInt(req.body?.limit || '20', 10);
@@ -1799,7 +2153,7 @@ app.post('/api/admin/orders/verify-payments', requireAdmin, async (req, res) => 
 });
 
 // ============================================================
-// UPI CONFIG
+// UPI CONFIG (Dual QR: Slice & FamPay)
 // ============================================================
 app.get('/api/admin/upi-config', requireAdmin, async (_req, res) => {
   try {
@@ -1827,7 +2181,7 @@ app.put('/api/admin/upi-config', requireAdmin, async (req, res) => {
     const upiConfig: any = {
       upiVpa: String(upiVpa).trim(),
       payeeName: String(payeeName || 'FlixVault Cinema').trim(),
-      ...(Array.isArray(qrOptions) ? { qrOptions } : {}),
+      ...(Array.isArray(qrOptions) ? { qrOptions: qrOptions.slice(0, 2) } : {}),
     };
 
     const settings = await SettingsModel.findOneAndUpdate(
@@ -1855,7 +2209,9 @@ app.get('/api/admin/gmail/status', requireAdmin, (_req, res) => {
     port: config.port,
     verifiedSender: config.verifiedSender,
     verifiedSenders: config.verifiedSenders,
-    message: isGmailConfigured() ? 'Mailbox IMAP configured.' : 'Set GMAIL_USER and GMAIL_APP_PASSWORD.',
+    message: isGmailConfigured()
+      ? 'Mailbox IMAP configured.'
+      : 'Set GMAIL_USER and GMAIL_APP_PASSWORD.',
   });
 });
 
@@ -1864,28 +2220,16 @@ app.post('/api/admin/gmail/test-connection', requireAdmin, async (_req, res) => 
     const result = await testGmailImapConnection();
     res.json(result);
   } catch (err: any) {
-    res.status(500).json({
-      success: false,
-      message: 'Unexpected error',
-      error: err.message,
-      durationMs: 0,
-    });
+    res.status(500).json({ success: false, message: 'Unexpected error', error: err.message, durationMs: 0 });
   }
 });
 
 app.get('/api/admin/gmail/recent-alerts', requireAdmin, async (req, res) => {
   try {
     const limit = parseInt((req.query.limit as string) || '10', 10);
-
     if (!isGmailConfigured()) {
-      return res.json({
-        success: false,
-        count: 0,
-        emails: [],
-        error: 'Mailbox not configured',
-      });
+      return res.json({ success: false, count: 0, emails: [], error: 'Mailbox not configured' });
     }
-
     const emails = await fetchRecentEmails(limit);
     const summaries = emails.map((e: any) => ({
       from: e.from,
@@ -1893,15 +2237,9 @@ app.get('/api/admin/gmail/recent-alerts', requireAdmin, async (req, res) => {
       date: e.date,
       preview: (e.text || '').slice(0, 120),
     }));
-
     res.json({ success: true, count: summaries.length, emails: summaries });
   } catch (err: any) {
-    res.status(500).json({
-      success: false,
-      count: 0,
-      emails: [],
-      error: err.message,
-    });
+    res.status(500).json({ success: false, count: 0, emails: [], error: err.message });
   }
 });
 
@@ -1911,7 +2249,6 @@ app.post('/api/admin/gmail/diagnose-parser', requireAdmin, (req, res) => {
     if (!from && !subject && !text) {
       return res.status(400).json({ error: 'Provide at least one field: from, subject, or text' });
     }
-
     const result = parseFamAppEmail(from || '', subject || '', text || '');
     res.json({ success: true, result });
   } catch (err: any) {
@@ -1929,15 +2266,11 @@ app.get('/api/admin/db/status', requireAdmin, async (_req, res) => {
         connectDB(),
         new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 5000)),
       ]);
-    } catch { /* ignore */ }
+    } catch {}
   }
-
   res.json({
     success: true,
-    dbStatus: {
-      connected: mongoose.connection.readyState === 1,
-      name: mongoose.connection.name,
-    },
+    dbStatus: { connected: mongoose.connection.readyState === 1, name: mongoose.connection.name },
   });
 });
 
@@ -1948,17 +2281,10 @@ app.post('/api/admin/db/retry', requireAdmin, async (_req, res) => {
     await connectDB();
     res.json({
       success: true,
-      dbStatus: {
-        connected: mongoose.connection.readyState === 1,
-        name: mongoose.connection.name,
-      },
+      dbStatus: { connected: mongoose.connection.readyState === 1, name: mongoose.connection.name },
     });
   } catch (err: any) {
-    res.json({
-      success: false,
-      error: err.message,
-      dbStatus: { connected: false },
-    });
+    res.json({ success: false, error: err.message, dbStatus: { connected: false } });
   }
 });
 
