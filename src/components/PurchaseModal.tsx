@@ -19,10 +19,12 @@ import {
   ClipboardCheck,
   Sparkles,
   Timer,
+  Film,
+  RefreshCw,
 } from 'lucide-react';
 import QRCode from 'qrcode';
 import { Movie, UpiPaymentOrder, UserOrderRecord, UpiQrOption } from '../types';
-import { api } from '../services/api';
+import { api, getTelegramInitData } from '../services/api';
 import { AppLanguage, TRANSLATIONS } from '../i18n/translations';
 
 interface PurchaseModalProps {
@@ -35,8 +37,8 @@ const RECOVERY_STORAGE_KEY = 'flixvault_my_orders';
 const PAYMENT_TIMER_SECONDS = 10 * 60;
 
 const DEFAULT_QR_OPTIONS: UpiQrOption[] = [
-  { id: 'qr-1', label: 'Payment QR 1', upiVpa: '', payeeName: 'FlixVault Cinema', enabled: true },
-  { id: 'qr-2', label: 'Payment QR 2', upiVpa: '', payeeName: 'FlixVault Cinema', enabled: true },
+  { id: 'slice', label: 'Slice QR', upiVpa: '', payeeName: 'FlixVault Cinema', enabled: true },
+  { id: 'fampay', label: 'FamPay QR', upiVpa: '', payeeName: 'FlixVault Cinema', enabled: true },
 ];
 
 function sanitizeQrOptions(options: UpiQrOption[] | undefined): UpiQrOption[] {
@@ -62,7 +64,7 @@ function sanitizeQrOptions(options: UpiQrOption[] | undefined): UpiQrOption[] {
 function formatQrLabel(qr: UpiQrOption, idx: number): string {
   const raw = (qr.label || '').trim();
   if (!raw || /bharatpe|bhim/i.test(raw)) {
-    return `Payment QR ${idx + 1}`;
+    return idx === 0 ? 'Slice QR' : 'FamPay QR';
   }
   return raw;
 }
@@ -82,6 +84,24 @@ function formatCountdown(seconds: number): string {
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
+function getMiniAppBuyerInfo(): {
+  telegramUserId?: string;
+  telegramUsername?: string;
+} {
+  try {
+    const user = (window as any)?.Telegram?.WebApp?.initDataUnsafe?.user;
+    if (user?.id) {
+      return {
+        telegramUserId: String(user.id),
+        telegramUsername: user.username ? String(user.username) : '',
+      };
+    }
+  } catch {
+    // Ignore outside Telegram Mini App
+  }
+  return {};
+}
+
 function saveOrderToLocalStorage(order: UpiPaymentOrder) {
   try {
     const raw = localStorage.getItem(RECOVERY_STORAGE_KEY);
@@ -93,6 +113,8 @@ function saveOrderToLocalStorage(order: UpiPaymentOrder) {
       movieTitle: order.movieTitle,
       payableAmount: order.payableAmount,
       status: order.status,
+      deliveryStatus: order.deliveryStatus,
+      claimDeepLink: order.claimDeepLink,
       telegramInviteLink: order.telegramInviteLink,
       verifiedAt: order.verifiedAt,
       createdAt: order.createdAt,
@@ -117,7 +139,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
 
   const [order, setOrder] = useState<UpiPaymentOrder | null>(null);
   const [qrOptions, setQrOptions] = useState<UpiQrOption[]>(DEFAULT_QR_OPTIONS);
-  const [selectedQrId, setSelectedQrId] = useState<string>('qr-1');
+  const [selectedQrId, setSelectedQrId] = useState<string>('slice');
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
   const [guideImageUrl, setGuideImageUrl] = useState<string>('');
   const [loading, setLoading] = useState(false);
@@ -130,11 +152,17 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
   const [showHowToBuy, setShowHowToBuy] = useState(false);
   const [qrHint, setQrHint] = useState<string | null>(null);
 
+  const [creditBalance, setCreditBalance] = useState<number>(0);
+  const [applyCredit, setApplyCredit] = useState<boolean>(false);
+  const [redelivering, setRedelivering] = useState<boolean>(false);
+
   const [secondsLeft, setSecondsLeft] = useState<number>(PAYMENT_TIMER_SECONDS);
   const [utrInput, setUtrInput] = useState('');
   const [verifyingUtr, setVerifyingUtr] = useState(false);
   const [utrError, setUtrError] = useState<string | null>(null);
   const [utrSuccessMsg, setUtrSuccessMsg] = useState<string | null>(null);
+
+  const buyerInfo = useMemo(() => getMiniAppBuyerInfo(), [movie]);
 
   const renderQrFromOrder = async (targetOrder: UpiPaymentOrder, activeQr?: UpiQrOption) => {
     if (activeQr?.qrImageUrl) {
@@ -162,6 +190,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
         setUtrInput('');
         setUtrError(null);
         setUtrSuccessMsg(null);
+        setApplyCredit(false);
         setSecondsLeft(PAYMENT_TIMER_SECONDS);
         return;
       }
@@ -176,7 +205,13 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
       try {
         let initialQrId: string | undefined;
         try {
-          const settingsRes: any = await api.getPublicSettings();
+          const [settingsRes, creditRes] = await Promise.all([
+            api.getPublicSettings() as Promise<any>,
+            api.getUserCredits().catch(() => null),
+          ]);
+          if (creditRes?.creditBalance && isMounted) {
+            setCreditBalance(Number(creditRes.creditBalance) || 0);
+          }
           if (settingsRes?.howToBuyImageUrl && isMounted) {
             setGuideImageUrl(settingsRes.howToBuyImageUrl);
           }
@@ -193,7 +228,15 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
           // Fallback to backend default option
         }
 
-        const res = await api.createUpiOrder(movie.id, initialQrId);
+        const res = await api.createUpiOrder({
+          movieId: movie.id,
+          qrId: initialQrId,
+          packId: 'all_in_one_pack',
+          telegramUserId: buyerInfo.telegramUserId,
+          telegramUsername: buyerInfo.telegramUsername,
+          initData: getTelegramInitData(),
+          creditApplied: 0,
+        });
         if (!isMounted) return;
 
         const createdOrder = res.order;
@@ -203,7 +246,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
         const activeId =
           createdOrder.selectedQrId && resolvedOptions.some((q) => q.id === createdOrder.selectedQrId)
             ? createdOrder.selectedQrId
-            : resolvedOptions[0]?.id || 'qr-1';
+            : resolvedOptions[0]?.id || 'slice';
         setSelectedQrId(activeId);
         setOrder(createdOrder);
         saveOrderToLocalStorage(createdOrder);
@@ -227,7 +270,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
     return () => {
       isMounted = false;
     };
-  }, [movie]);
+  }, [movie, buyerInfo.telegramUserId, buyerInfo.telegramUsername]);
 
   useEffect(() => {
     if (!order || order.status === 'verified' || order.status === 'expired' || loading) {
@@ -254,17 +297,22 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
     return [
       `Hello Support (@Premium_MembershipXBot),`,
       `Order ID: ${order.orderId}`,
-      `Movie: ${order.movieTitle}`,
+      `Movie: ${order.movieTitle} (All-in-One Pack)`,
+      `TG ID: ${buyerInfo.telegramUserId || 'Not detected'}`,
       `Amount: ₹${Number(order.payableAmount || 0).toFixed(2)}`,
       `UTR: ${utrInput.trim() || 'Not entered yet'}`,
     ].join('\n');
-  }, [order, utrInput]);
+  }, [order, utrInput, buyerInfo.telegramUserId]);
 
   if (!movie) return null;
 
   const isTimerExpired = order?.status === 'expired' || secondsLeft <= 0;
+  const movieLanguages =
+    Array.isArray(movie.languages) && movie.languages.length > 0
+      ? movie.languages.join(' • ')
+      : 'Hindi • English • Multi-Audio';
 
-  const handleSelectQrOption = async (qrOption: UpiQrOption) => {
+  const recreateOrderWithOptions = async (qrOption: UpiQrOption, useCredit: boolean) => {
     if (!movie || switchingQr || order?.status === 'verified') return;
     setSelectedQrId(qrOption.id);
     setQrHint(null);
@@ -277,7 +325,16 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
 
     setSwitchingQr(true);
     try {
-      const res = await api.createUpiOrder(movie.id, qrOption.id);
+      const creditToApply = useCredit && creditBalance > 0 ? Math.min(creditBalance, 10) : 0;
+      const res = await api.createUpiOrder({
+        movieId: movie.id,
+        qrId: qrOption.id,
+        packId: 'all_in_one_pack',
+        telegramUserId: buyerInfo.telegramUserId,
+        telegramUsername: buyerInfo.telegramUsername,
+        initData: getTelegramInitData(),
+        creditApplied: creditToApply,
+      });
       setOrder(res.order);
       saveOrderToLocalStorage(res.order);
       await renderQrFromOrder(res.order, qrOption);
@@ -286,6 +343,17 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
     } finally {
       setSwitchingQr(false);
     }
+  };
+
+  const handleSelectQrOption = async (qrOption: UpiQrOption) => {
+    await recreateOrderWithOptions(qrOption, applyCredit);
+  };
+
+  const handleToggleCredit = async () => {
+    const next = !applyCredit;
+    setApplyCredit(next);
+    const activeQr = qrOptions.find((q) => q.id === selectedQrId) || qrOptions[0] || DEFAULT_QR_OPTIONS[0];
+    await recreateOrderWithOptions(activeQr, next);
   };
 
   const handleCopyVpa = () => {
@@ -343,18 +411,29 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
 
     setVerifyingUtr(true);
     try {
-      const response = await api.verifyOrderUtr(order.orderId, cleanedUtr);
+      const response: any = await api.verifyOrderUtr(
+        order.orderId,
+        cleanedUtr,
+        buyerInfo.telegramUserId
+      );
 
       if (response.verified && response.order) {
         const verifiedOrder: UpiPaymentOrder = {
           ...order,
           ...response.order,
           status: 'verified',
+          deliveryStatus: response.deliveryStatus || response.order.deliveryStatus,
+          claimDeepLink: response.claimDeepLink || response.order.claimDeepLink,
           telegramInviteLink: response.telegramInviteLink || response.order.telegramInviteLink,
         };
         setOrder(verifiedOrder);
         saveOrderToLocalStorage(verifiedOrder);
-        setUtrSuccessMsg(cleanUserText(response.message, t.verifiedSuccessMsg));
+        setUtrSuccessMsg(
+          cleanUserText(
+            response.message,
+            'Payment verified! All-in-one pack (480p, 720p, 1080p + all languages) dispatched to your Telegram DM.'
+          )
+        );
       } else {
         setUtrError(cleanUserText(response.message, t.utrNotFoundError));
       }
@@ -365,9 +444,35 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
     }
   };
 
+  const handleRedeliverToDm = async () => {
+    if (!order || redelivering) return;
+    setRedelivering(true);
+    try {
+      const res = await api.requestRedelivery(order.orderId);
+      setOrder((prev) =>
+        prev
+          ? {
+              ...prev,
+              deliveryStatus: (res.deliveryStatus as any) || prev.deliveryStatus,
+              claimDeepLink: res.claimUrl || prev.claimDeepLink,
+            }
+          : prev
+      );
+      if (res.message) setUtrSuccessMsg(res.message);
+    } catch (err: any) {
+      setUtrError(err.message || 'Could not trigger DM redelivery.');
+    } finally {
+      setRedelivering(false);
+    }
+  };
+
   const activeQrLabel =
     qrOptions.find((q, idx) => q.id === selectedQrId)?.label ||
     formatQrLabel(qrOptions[0] || DEFAULT_QR_OPTIONS[0], 0);
+
+  const botClaimUrl =
+    order?.claimDeepLink ||
+    `https://t.me/Premium_MembershipXBot?start=claim_${order?.orderId || ''}`;
 
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/85 backdrop-blur-md animate-in fade-in duration-200">
@@ -390,12 +495,21 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
           </div>
           <div>
             <span className="text-[10px] uppercase font-mono tracking-wider text-purple-400 font-semibold block">
-              {t.checkoutBadge}
+              {t.checkoutBadge} · Bot DM Auto-Delivery
             </span>
             <h2 className="text-lg sm:text-xl font-bold text-white font-['Outfit']">
               {order?.status === 'verified' ? t.purchaseComplete : t.payAndVerify}
             </h2>
           </div>
+        </div>
+
+        {/* All-in-One Pack Summary Banner */}
+        <div className="mb-3 px-3 py-2 rounded-xl bg-purple-950/40 border border-purple-700/40 flex items-center gap-2 text-[11px] text-purple-100">
+          <Film className="w-4 h-4 text-purple-300 shrink-0" />
+          <span>
+            <strong>All-in-One Pack:</strong> 480p + 720p + 1080p ({movieLanguages}) delivered directly in{' '}
+            <strong>@Premium_MembershipXBot</strong> DM.
+          </span>
         </div>
 
         {/* Quick Actions: Buy Kaise Karein Guide + Support Team */}
@@ -484,7 +598,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
                 </div>
 
                 <div className="px-3 py-2 rounded-xl bg-emerald-950/40 border border-emerald-700/40 flex items-center justify-between text-[10.5px]">
-                  <span className="text-emerald-200 font-semibold">{t.instantLinkBadge}</span>
+                  <span className="text-emerald-200 font-semibold">Auto DM Pack Delivery</span>
                   <span className="text-zinc-400">{t.oneTimeRuleBadge}</span>
                 </div>
               </div>
@@ -521,8 +635,8 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
 
         {order && !loading && (
           <div className="space-y-4">
-            {/* VERIFIED STATE */}
-            {order.status === 'verified' && order.telegramInviteLink && (
+            {/* VERIFIED STATE — Direct Bot DM Pack Delivery */}
+            {order.status === 'verified' && (
               <div className="p-4 rounded-xl bg-gradient-to-br from-emerald-950/60 to-purple-950/40 border-2 border-emerald-600/70 space-y-3">
                 <div className="flex items-center gap-2 text-emerald-300 font-bold text-base">
                   <Check className="w-5 h-5" />
@@ -536,22 +650,39 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
                 )}
 
                 <p className="text-xs text-emerald-200/90 leading-relaxed">
-                  ₹<strong className="text-white">{Number(order.payableAmount).toFixed(2)}</strong> — {t.verifiedSuccessMsg}
+                  ₹<strong className="text-white">{Number(order.payableAmount).toFixed(2)}</strong> —{' '}
+                  {order.deliveryStatus === 'delivered'
+                    ? '480p, 720p & 1080p multi-language files have been sent directly to your Telegram DM.'
+                    : 'Open @Premium_MembershipXBot to claim your all-in-one movie pack.'}
                 </p>
 
-                <a
-                  href={order.telegramInviteLink}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="w-full py-3 px-4 rounded-xl bg-gradient-to-r from-emerald-600 to-emerald-700 hover:from-emerald-500 hover:to-emerald-600 text-white font-bold text-sm shadow-lg shadow-emerald-950 transition-all flex items-center justify-center gap-2"
-                >
-                  <Send className="w-4 h-4" />
-                  <span>{t.joinTelegramChannel}</span>
-                  <ExternalLink className="w-4 h-4" />
-                </a>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <a
+                    href={botClaimUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="py-3 px-4 rounded-xl bg-gradient-to-r from-emerald-600 to-emerald-700 hover:from-emerald-500 hover:to-emerald-600 text-white font-bold text-xs sm:text-sm shadow-lg shadow-emerald-950 transition-all flex items-center justify-center gap-2"
+                  >
+                    <Send className="w-4 h-4" />
+                    <span>
+                      {order.deliveryStatus === 'delivered' ? 'Open Bot DM' : 'Open Bot & Claim'}
+                    </span>
+                    <ExternalLink className="w-4 h-4" />
+                  </a>
+
+                  <button
+                    type="button"
+                    disabled={redelivering}
+                    onClick={handleRedeliverToDm}
+                    className="py-3 px-3 rounded-xl bg-[#160f29] hover:bg-purple-950/80 border border-purple-700/60 text-purple-200 font-semibold text-xs flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${redelivering ? 'animate-spin' : ''}`} />
+                    <span>{redelivering ? 'Sending...' : 'Re-send Pack to DM'}</span>
+                  </button>
+                </div>
 
                 <p className="text-[10px] text-emerald-300/70 text-center">
-                  {t.oneTimeLinkWarning}
+                  Private FLX delivery codes are admin-only; files are protected against public leaks.
                 </p>
               </div>
             )}
@@ -566,6 +697,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
                     </div>
                     <div className="text-[10px] text-zinc-400 font-mono">
                       Order ID: <span className="text-purple-300 font-semibold">{order.orderId}</span>
+                      {buyerInfo.telegramUserId ? ` · TG #${buyerInfo.telegramUserId}` : ''}
                     </div>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
@@ -589,7 +721,23 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
                   </div>
                 </div>
 
-                {/* QR Option Selector (2 QRs) */}
+                {/* Referral Credit Toggle (if available) */}
+                {creditBalance > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleToggleCredit}
+                    className={`w-full px-3 py-2 rounded-xl border text-xs flex items-center justify-between cursor-pointer transition-colors ${
+                      applyCredit
+                        ? 'bg-emerald-950/50 border-emerald-500/70 text-emerald-200'
+                        : 'bg-[#130d22] border-purple-900/60 text-zinc-300'
+                    }`}
+                  >
+                    <span>Apply Referral Credit (₹{creditBalance.toFixed(0)} available)</span>
+                    <span className="font-mono font-bold">{applyCredit ? 'APPLIED' : 'APPLY'}</span>
+                  </button>
+                )}
+
+                {/* Dual QR Option Selector (Slice & FamPay) */}
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between">
                     <span className="text-[11px] font-mono uppercase tracking-wider text-purple-300">
@@ -738,7 +886,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
                     ) : (
                       <>
                         <Check className="w-4 h-4" />
-                        <span>{t.verifyAndGetLink}</span>
+                        <span>Verify & Deliver Pack in DM</span>
                       </>
                     )}
                   </button>
@@ -800,16 +948,6 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
                   )}
                 </div>
               </>
-            )}
-
-            {order.status === 'verified' && !order.telegramInviteLink && (
-              <div className="p-4 rounded-xl bg-purple-950/40 border border-purple-800/60 text-center space-y-2">
-                <Check className="w-8 h-8 text-emerald-400 mx-auto" />
-                <p className="text-sm font-semibold text-white">{t.purchaseComplete}</p>
-                <p className="text-xs text-zinc-400">
-                  Your Telegram link is being generated. Please wait a moment or refresh the page.
-                </p>
-              </div>
             )}
           </div>
         )}
