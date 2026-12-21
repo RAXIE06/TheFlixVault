@@ -1,5 +1,5 @@
 import { Router, Request, Response } from 'express';
-import { MovieModel } from '../models/Movie';
+import { MovieModel, generateFlxDeliveryCode } from '../models/Movie';
 import { StorefrontSettingsModel } from '../models/StorefrontSettings';
 import { OrderModel } from '../models/Order';
 import { memoryStore, getDBStatus, initDatabase, DEFAULT_UPI_CONFIG } from '../db';
@@ -16,6 +16,7 @@ import {
   runPaymentVerificationScan,
   verifyOrderWithAlert,
   updateOrderVerification,
+  deliverOrderPackToTelegramDm,
   maskUtr,
   findOrderById,
 } from '../paymentVerifier';
@@ -38,6 +39,11 @@ export const adminRouter = Router();
 
 // Protect ALL routes in this router with secure session verification
 adminRouter.use(requireAdminAuth);
+
+function sanitizeQrOptionsDual(qrOptions: any) {
+  if (!Array.isArray(qrOptions)) return undefined;
+  return qrOptions.slice(0, 2);
+}
 
 // GET /api/admin/db/status: Diagnostic endpoint for MongoDB Atlas connectivity
 adminRouter.get('/db/status', (_req: Request, res: Response) => {
@@ -91,14 +97,17 @@ async function ensureFeaturedConsistency(excludeId?: string): Promise<void> {
   }
 }
 
-// GET /api/admin/movies: Retrieve all movies (published and drafts)
+// GET /api/admin/movies: Retrieve all movies (published and drafts, including admin-only deliveryCode & bundleFiles)
 adminRouter.get('/movies', async (_req: Request, res: Response) => {
   try {
     const dbStatus = getDBStatus();
     let movies: any[] = [];
 
     if (dbStatus.connected) {
-      movies = await MovieModel.find({}).sort({ isFeatured: -1, createdAt: -1 }).lean();
+      movies = await MovieModel.find({})
+        .select('+deliveryCode')
+        .sort({ isFeatured: -1, createdAt: -1 })
+        .lean();
     } else {
       movies = memoryStore.movies;
     }
@@ -114,7 +123,7 @@ adminRouter.get('/movies', async (_req: Request, res: Response) => {
   }
 });
 
-// POST /api/admin/movies: Create a new movie
+// POST /api/admin/movies: Create a new movie with private FLX-... deliveryCode & bundleFiles
 adminRouter.post('/movies', async (req: Request, res: Response) => {
   try {
     const data = req.body;
@@ -135,6 +144,16 @@ adminRouter.post('/movies', async (req: Request, res: Response) => {
     const id = data.id || `mv-${Date.now().toString().slice(-4)}`;
     const isFeatured = !!data.isFeatured;
     const isEnabled = data.isEnabled !== false;
+    const deliveryCode =
+      typeof data.deliveryCode === 'string' && data.deliveryCode.trim()
+        ? data.deliveryCode.trim().toUpperCase()
+        : generateFlxDeliveryCode();
+    const bundleFiles = Array.isArray(data.bundleFiles) ? data.bundleFiles : [];
+    const languages =
+      Array.isArray(data.languages) && data.languages.length
+        ? data.languages
+        : ['Hindi', 'English'];
+    const protectContent = data.protectContent !== false;
 
     const dbStatus = getDBStatus();
 
@@ -146,6 +165,10 @@ adminRouter.post('/movies', async (req: Request, res: Response) => {
       const newMovie = new MovieModel({
         ...data,
         id,
+        deliveryCode,
+        bundleFiles,
+        languages,
+        protectContent,
         isFeatured,
         isEnabled,
       });
@@ -166,6 +189,10 @@ adminRouter.post('/movies', async (req: Request, res: Response) => {
       const newMovie = {
         ...data,
         id,
+        deliveryCode,
+        bundleFiles,
+        languages,
+        protectContent,
         isFeatured,
         isEnabled,
         createdAt: new Date(),
@@ -210,7 +237,7 @@ adminRouter.put('/movies/:id', async (req: Request, res: Response) => {
         await MovieModel.updateMany({ id: { $ne: id } }, { isFeatured: false });
       }
 
-      const existing = await MovieModel.findOne({ id });
+      const existing = await MovieModel.findOne({ id }).select('+deliveryCode');
       if (!existing) {
         res.status(404).json({ error: 'Movie not found.' });
         return;
@@ -228,11 +255,23 @@ adminRouter.put('/movies/:id', async (req: Request, res: Response) => {
         }
       }
 
+      const nextDeliveryCode =
+        typeof data.deliveryCode === 'string' && data.deliveryCode.trim()
+          ? data.deliveryCode.trim().toUpperCase()
+          : existing.deliveryCode || generateFlxDeliveryCode();
+
       const updated = await MovieModel.findOneAndUpdate(
         { id },
-        { ...data, isFeatured },
+        {
+          ...data,
+          deliveryCode: nextDeliveryCode,
+          ...(Array.isArray(data.bundleFiles) ? { bundleFiles: data.bundleFiles } : {}),
+          ...(Array.isArray(data.languages) ? { languages: data.languages } : {}),
+          ...(data.protectContent !== undefined ? { protectContent: !!data.protectContent } : {}),
+          isFeatured,
+        },
         { new: true, runValidators: true }
-      );
+      ).select('+deliveryCode');
 
       await ensureFeaturedConsistency();
 
@@ -254,9 +293,15 @@ adminRouter.put('/movies/:id', async (req: Request, res: Response) => {
         });
       }
 
+      const nextDeliveryCode =
+        typeof data.deliveryCode === 'string' && data.deliveryCode.trim()
+          ? data.deliveryCode.trim().toUpperCase()
+          : memoryStore.movies[idx].deliveryCode || generateFlxDeliveryCode();
+
       memoryStore.movies[idx] = {
         ...memoryStore.movies[idx],
         ...data,
+        deliveryCode: nextDeliveryCode,
         isFeatured,
         updatedAt: new Date(),
       };
@@ -272,6 +317,40 @@ adminRouter.put('/movies/:id', async (req: Request, res: Response) => {
   } catch (err: any) {
     console.error('Admin update movie error:', err);
     res.status(500).json({ error: err.message || 'Failed to update movie.' });
+  }
+});
+
+// POST /api/admin/movies/:id/regenerate-code: Rotate private FLX-... delivery code
+adminRouter.post('/movies/:id/regenerate-code', async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const newCode = generateFlxDeliveryCode();
+    const dbStatus = getDBStatus();
+
+    if (dbStatus.connected) {
+      const updated = await MovieModel.findOneAndUpdate(
+        { id },
+        { $set: { deliveryCode: newCode } },
+        { new: true }
+      ).select('+deliveryCode');
+
+      if (!updated) {
+        res.status(404).json({ error: 'Movie not found.' });
+        return;
+      }
+
+      res.json({ success: true, deliveryCode: updated.deliveryCode, movie: updated });
+    } else {
+      const movie = memoryStore.movies.find((m: any) => m.id === id);
+      if (!movie) {
+        res.status(404).json({ error: 'Movie not found.' });
+        return;
+      }
+      movie.deliveryCode = newCode;
+      res.json({ success: true, deliveryCode: newCode, movie });
+    }
+  } catch (err: any) {
+    res.status(500).json({ error: 'Failed to regenerate FLX delivery code.' });
   }
 });
 
@@ -640,23 +719,35 @@ adminRouter.get('/settings', async (_req: Request, res: Response) => {
   }
 });
 
-// PUT /api/admin/settings: Update storefront & Telegram settings
+// PUT /api/admin/settings: Update storefront & Telegram settings (dual QR enforced)
 adminRouter.put('/settings', async (req: Request, res: Response) => {
   try {
     const data = req.body;
+    const nextPayload = {
+      ...data,
+      ...(data?.upiConfig?.qrOptions
+        ? {
+            upiConfig: {
+              ...data.upiConfig,
+              qrOptions: sanitizeQrOptionsDual(data.upiConfig.qrOptions),
+            },
+          }
+        : {}),
+      key: 'global',
+    };
     const dbStatus = getDBStatus();
 
     if (dbStatus.connected) {
       const updated = await StorefrontSettingsModel.findOneAndUpdate(
         { key: 'global' },
-        { ...data, key: 'global' },
+        nextPayload,
         { upsert: true, new: true }
       );
       res.json({ success: true, settings: updated });
     } else {
       memoryStore.settings = {
         ...memoryStore.settings,
-        ...data,
+        ...nextPayload,
       };
       res.json({ success: true, settings: memoryStore.settings });
     }
@@ -689,12 +780,48 @@ adminRouter.get('/orders', async (_req: Request, res: Response) => {
 
     const sanitizedOrders = orders.map((o: any) => ({
       ...o,
-      maskedUtr: o.maskedUtr || (o.matchedUtr ? maskUtr(o.matchedUtr) : o.userUtr ? maskUtr(o.userUtr) : undefined),
+      maskedUtr:
+        o.maskedUtr || (o.matchedUtr ? maskUtr(o.matchedUtr) : o.userUtr ? maskUtr(o.userUtr) : undefined),
     }));
 
     res.json({ orders: sanitizedOrders, count: sanitizedOrders.length });
   } catch (err: any) {
     res.status(500).json({ error: 'Failed to retrieve orders.' });
+  }
+});
+
+// POST /api/admin/orders/:orderId/verify-and-deliver: Manual override + Telegram DM pack delivery
+adminRouter.post('/orders/:orderId/verify-and-deliver', async (req: Request, res: Response) => {
+  try {
+    const { orderId } = req.params;
+    const { note } = req.body || {};
+    const order = await findOrderById(orderId);
+
+    if (!order) {
+      res.status(404).json({ error: `Order ${orderId} not found.` });
+      return;
+    }
+
+    const utr = order.matchedUtr || order.userUtr || 'ADMIN-OVERRIDE';
+    await updateOrderVerification(orderId, {
+      status: 'verified',
+      matchedUtr: utr,
+      maskedUtr: maskUtr(utr),
+      verifiedAt: new Date(),
+      verificationReason: `Manually verified & delivered by admin: ${note || 'Override'}`,
+    });
+
+    const refreshed = await findOrderById(orderId);
+    const delivery = await deliverOrderPackToTelegramDm(refreshed || order);
+    const finalOrder = await findOrderById(orderId);
+
+    res.json({
+      success: true,
+      delivery,
+      order: finalOrder,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: 'Failed to verify and deliver order.' });
   }
 });
 
@@ -730,9 +857,15 @@ adminRouter.post('/orders/:orderId/verify', async (req: Request, res: Response) 
     }
 
     if (order.status === 'verified') {
+      const delivery =
+        order.deliveryStatus === 'delivered'
+          ? { deliveryStatus: 'delivered' }
+          : await deliverOrderPackToTelegramDm(order);
+
       res.json({
         success: true,
         message: 'Order is already verified.',
+        delivery,
         order: {
           ...order,
           maskedUtr: order.maskedUtr || maskUtr(order.matchedUtr || order.userUtr),
@@ -746,10 +879,12 @@ adminRouter.post('/orders/:orderId/verify', async (req: Request, res: Response) 
 
     res.json({
       success: updatedOrder?.status === 'verified',
-      order: updatedOrder ? {
-        ...updatedOrder,
-        maskedUtr: updatedOrder.maskedUtr || maskUtr(updatedOrder.matchedUtr || updatedOrder.userUtr),
-      } : null,
+      order: updatedOrder
+        ? {
+            ...updatedOrder,
+            maskedUtr: updatedOrder.maskedUtr || maskUtr(updatedOrder.matchedUtr || updatedOrder.userUtr),
+          }
+        : null,
       scanResult,
     });
   } catch (err: any) {
@@ -757,7 +892,7 @@ adminRouter.post('/orders/:orderId/verify', async (req: Request, res: Response) 
   }
 });
 
-// POST /api/admin/orders/:orderId/resolve-review: Admin manual status resolution for orders in review
+// POST /api/admin/orders/:orderId/resolve-review: Admin manual status resolution + auto DM on approve
 adminRouter.post('/orders/:orderId/resolve-review', async (req: Request, res: Response) => {
   try {
     const { orderId } = req.params;
@@ -778,6 +913,10 @@ adminRouter.post('/orders/:orderId/resolve-review', async (req: Request, res: Re
         verifiedAt: new Date(),
         verificationReason: `Manually approved by administrator: ${note || 'Verified via bank receipt'}`,
       });
+      const freshOrder = await findOrderById(orderId);
+      if (freshOrder) {
+        await deliverOrderPackToTelegramDm(freshOrder);
+      }
     } else if (action === 'reject') {
       await updateOrderVerification(orderId, {
         status: 'failed',
@@ -869,7 +1008,7 @@ adminRouter.get('/upi-config', async (_req: Request, res: Response) => {
         ...upiConfig,
         upiVpa: resolved.upiVpa,
         payeeName: resolved.payeeName,
-        qrOptions: Array.isArray(upiConfig.qrOptions) ? upiConfig.qrOptions : [],
+        qrOptions: Array.isArray(upiConfig.qrOptions) ? upiConfig.qrOptions.slice(0, 2) : [],
       },
     });
   } catch (err: any) {
@@ -877,7 +1016,7 @@ adminRouter.get('/upi-config', async (_req: Request, res: Response) => {
   }
 });
 
-// PUT /api/admin/upi-config: Update UPI payment configuration (including multiple QRs)
+// PUT /api/admin/upi-config: Update UPI payment configuration (Slice & FamPay dual QR)
 adminRouter.put('/upi-config', async (req: Request, res: Response) => {
   try {
     const { upiVpa, payeeName, qrOptions } = req.body || {};
@@ -892,7 +1031,7 @@ adminRouter.put('/upi-config', async (req: Request, res: Response) => {
     const upiConfig: any = {
       upiVpa: vpaValidation.vpa,
       payeeName: (payeeName || 'FlixVault Cinema').trim(),
-      ...(Array.isArray(qrOptions) ? { qrOptions } : {}),
+      ...(Array.isArray(qrOptions) ? { qrOptions: sanitizeQrOptionsDual(qrOptions) } : {}),
     };
 
     if (dbStatus.connected) {
