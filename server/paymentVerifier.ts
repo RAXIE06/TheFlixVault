@@ -59,7 +59,7 @@ export interface VerificationScanSummary {
 
 const ALLOWED_SENDER_DOMAINS = ['famapp.in', 'fampay.in', 'slice.bank.in'];
 const REDELIVERY_COOLDOWN_MS = 60_000;
-const BOT_HANDLE = (process.env.TELEGRAM_BOT_USERNAME || 'Premium_MembershipXBot').replace(/^@/, '');
+const BOT_HANDLE = (process.env.TELEGRAM_BOT_USERNAME || 'FlixVaultBot').replace(/^@/, '');
 
 function isAllowedSenderDomain(fromAddress: string): boolean {
   const f = (fromAddress || '').toLowerCase();
