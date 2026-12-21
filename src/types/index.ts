@@ -1,3 +1,12 @@
+export interface MovieBundleFile {
+  quality: '480p' | '720p' | '1080p' | '4K' | string;
+  language: string;
+  label?: string;
+  telegramChatId?: string;
+  telegramMessageId?: number;
+  telegramFileId?: string;
+}
+
 export interface Movie {
   id: string;
   title: string;
@@ -9,17 +18,20 @@ export interface Movie {
   cast: string[];
   synopsis: string;
   tagline: string;
-  priceSample: string; // e.g. "₹149"
-  priceNumeric?: number; // Base price number e.g. 149
+  priceSample: string; // e.g. "₹19"
+  priceNumeric?: number; // Base price number e.g. 19
   accessType: 'pay_per_movie';
-  accessLabel: string; // e.g. "Pay per Movie · ₹149"
+  accessLabel: string; // e.g. "All-in-One Pack · ₹19"
   resolution: '480p' | '720p' | '1080p' | '2K' | '4K' | '8K';
   audio: 'Dolby Atmos' | '5.1 Surround';
   languages?: string[]; // Multiple languages (Hindi, English, Tamil, etc.)
   posterAspectRatio?: '2:3' | '16:9' | '1:1' | '4:5'; // Poster display aspect ratio
   isFeatured?: boolean;
   isEnabled?: boolean; // Controls whether this movie is published to the public storefront
-  telegramChannelId?: string; // Associated private Telegram delivery channel ID / handle
+  telegramChannelId?: string; // Optional vault/backup channel ID or handle
+  deliveryCode?: string; // Admin-only private FLX-... code (never exposed in public API)
+  bundleFiles?: MovieBundleFile[]; // All-in-one pack files (480p/720p/1080p + languages)
+  protectContent?: boolean;
   customPosterUrl?: string; // Optional custom poster image URL or data URI
   posterStorageId?: string; // MongoDB GridFS ObjectId storage reference
   posterContentType?: string; // e.g. "image/jpeg", "image/png"
@@ -54,23 +66,47 @@ export interface UpiOrderDiagnostics {
 }
 
 export interface UpiQrOption {
-  id: string; // e.g. "slice", "fampay", "bhim"
-  label: string; // e.g. "Slice QR", "FamPay QR", "BHIM QR"
+  id: string; // e.g. "slice", "fampay"
+  label: string; // e.g. "Slice QR", "FamPay QR"
   upiVpa: string;
   payeeName?: string;
   qrImageUrl?: string; // Optional custom static/dynamic QR image URL
   enabled?: boolean;
 }
 
+export type OrderDeliveryStatus =
+  | 'pending'
+  | 'delivered'
+  | 'pending_claim'
+  | 'failed'
+  | 'rate_limited';
+
+export interface TelegramMiniAppUser {
+  id: number;
+  first_name?: string;
+  last_name?: string;
+  username?: string;
+  language_code?: string;
+}
+
 export interface UpiPaymentOrder {
   orderId: string;
   movieId: string;
   movieTitle: string;
+  packId?: string;
+  packLabel?: string;
   originalPrice: number;
+  creditApplied?: number;
   payableAmount: number;
   expectedAmountPaise?: number;
   currency: 'INR';
   status: 'pending' | 'verified' | 'expired' | 'failed' | 'needs_review';
+  telegramUserId?: string;
+  telegramUsername?: string;
+  deliveryStatus?: OrderDeliveryStatus;
+  claimDeepLink?: string;
+  deliveredAt?: string;
+  deliveryError?: string;
   telegramChannelId?: string;
   telegramInviteLink?: string;
   upiVpa: string;
@@ -100,6 +136,8 @@ export interface UtrVerificationResponse {
   message: string;
   code?: 'DUPLICATE_UTR' | 'UTR_NOT_FOUND' | 'AMOUNT_MISMATCH' | 'ORDER_EXPIRED' | 'INVALID_UTR' | 'IMAP_ERROR';
   order?: UpiPaymentOrder;
+  deliveryStatus?: OrderDeliveryStatus;
+  claimDeepLink?: string;
   telegramInviteLink?: string;
   maskedUtr?: string;
 }
@@ -275,6 +313,8 @@ export interface UserOrderRecord {
   movieTitle: string;
   payableAmount: number;
   status: 'pending' | 'verified' | 'expired' | 'failed' | 'needs_review';
+  deliveryStatus?: OrderDeliveryStatus;
+  claimDeepLink?: string;
   telegramInviteLink?: string;
   verifiedAt?: string;
   createdAt: string;
