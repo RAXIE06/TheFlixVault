@@ -15,7 +15,10 @@ dotenv.config();
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const BOT_HANDLE = (process.env.TELEGRAM_BOT_USERNAME || 'Premium_MembershipXBot').replace(/^@/, '');
+const BOT_HANDLE = (process.env.TELEGRAM_BOT_USERNAME || 'FlixVaultBot').replace(/^@/, '');
+const SUPPORT_BOT_HANDLE = (
+  process.env.TELEGRAM_SUPPORT_BOT_USERNAME || 'Premium_MembershipXBot'
+).replace(/^@/, '');
 
 async function callTelegramBot(method: string, payload: Record<string, any>) {
   const botToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
@@ -71,7 +74,7 @@ async function startServer() {
           if (!order || order.status !== 'verified') {
             await callTelegramBot('sendMessage', {
               chat_id: chatId,
-              text: 'Claim token invalid or order is not verified yet. Open My Orders in FlixVault.',
+              text: `Claim token invalid or order is not verified yet. Open My Orders in FlixVault or contact @${SUPPORT_BOT_HANDLE}.`,
             });
             res.json({ ok: true });
             return;
@@ -94,8 +97,9 @@ async function startServer() {
         await callTelegramBot('sendMessage', {
           chat_id: chatId,
           text:
-            `🎬 *FlixVault Mini App*\n` +
-            `Buy ₹19 all-in-one movie packs (480p • 720p • 1080p + all languages) with instant DM delivery.`,
+            `🎬 *FlixVault Mini App (@${BOT_HANDLE})*\n` +
+            `Buy ₹19 all-in-one movie packs (480p • 720p • 1080p + all languages) with instant DM delivery.\n` +
+            `Need help? Contact @${SUPPORT_BOT_HANDLE}.`,
           parse_mode: 'Markdown',
         });
       }
@@ -156,7 +160,9 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`🚀 [FlixVault] Full-stack server listening on http://0.0.0.0:${PORT} (Bot: @${BOT_HANDLE})`);
+    console.log(
+      `🚀 [FlixVault] Full-stack server listening on http://0.0.0.0:${PORT} (Mini App/DM: @${BOT_HANDLE}, Support: @${SUPPORT_BOT_HANDLE})`
+    );
   });
 }
 
