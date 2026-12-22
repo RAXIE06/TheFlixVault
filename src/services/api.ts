@@ -151,6 +151,25 @@ export interface CreateOrderPayload {
   initData?: string;
   referralCode?: string;
   creditApplied?: number;
+  useWallet?: boolean;
+}
+
+export interface FlixCoinLedgerEntry {
+  _id?: string;
+  type: 'credit' | 'debit' | 'referral_bonus' | 'order_spend' | 'topup';
+  amount: number;
+  balanceAfter: number;
+  refId?: string;
+  note?: string;
+  createdAt?: string;
+}
+
+export interface GroupedMovieRequest {
+  _id: string;
+  sampleTitle: string;
+  count: number;
+  lastRequestedAt: string;
+  telegramUserIds?: string[];
 }
 
 export const api = {
@@ -162,10 +181,12 @@ export const api = {
   async getPublicMovies(params?: {
     language?: string;
     search?: string;
+    trending?: boolean;
   }): Promise<{ movies: Movie[]; storage: string }> {
     const qs = new URLSearchParams();
     if (params?.language) qs.set('language', params.language);
     if (params?.search) qs.set('search', params.search);
+    if (params?.trending) qs.set('trending', '1');
     const query = qs.toString() ? `?${qs.toString()}` : '';
     const res = await fetchWithMiniAppContext(`/api/movies${query}`);
     return parseResponse(res, 'Failed to load movies');
@@ -188,7 +209,7 @@ export const api = {
     return parseResponse(res, 'Health check failed');
   },
 
-  // ========== UPI ORDERS, AUTO DM DELIVERY & RECOVERY ==========
+  // ========== UPI ORDERS, WALLET CHECKOUT, DM DELIVERY & RECOVERY ==========
   async createUpiOrder(
     movieIdOrPayload: string | CreateOrderPayload,
     qrId?: string
@@ -269,7 +290,7 @@ export const api = {
     return parseResponse(res, 'Failed to request DM redelivery');
   },
 
-  // ========== WATCHLIST & REFERRAL CREDITS ==========
+  // ========== PROFILE, FLIX COIN WALLET, WATCHLIST & REFERRAL ==========
   async toggleWatchlist(movieId: string): Promise<{
     success: boolean;
     watchlist: string[];
@@ -287,10 +308,66 @@ export const api = {
     success: boolean;
     creditBalance: number;
     referralCode?: string;
+    referralLink?: string;
     referralCount?: number;
+    watchlist?: string[];
   }> {
-    const res = await fetchWithMiniAppContext('/api/user/credits');
+    const initData = getTelegramInitData();
+    const qs = initData ? `?initData=${encodeURIComponent(initData)}` : '';
+    const res = await fetchWithMiniAppContext(`/api/user/credits${qs}`);
     return parseResponse(res, 'Failed to load referral credits');
+  },
+
+  async getWalletLedger(): Promise<{
+    success: boolean;
+    balance: number;
+    rate: string;
+    entries: FlixCoinLedgerEntry[];
+  }> {
+    const initData = getTelegramInitData();
+    const qs = initData ? `?initData=${encodeURIComponent(initData)}` : '';
+    const res = await fetchWithMiniAppContext(`/api/user/wallet/ledger${qs}`);
+    return parseResponse(res, 'Failed to load Flix Coin ledger');
+  },
+
+  async createWalletTopup(amount: 50 | 100 | 200 | 500): Promise<{
+    success: boolean;
+    order: UpiPaymentOrder;
+  }> {
+    const initData = getTelegramInitData();
+    const res = await fetchWithMiniAppContext('/api/user/wallet/topup', {
+      method: 'POST',
+      body: JSON.stringify({ amount, ...(initData ? { initData } : {}) }),
+    });
+    return parseResponse(res, 'Failed to create Flix Coin top-up');
+  },
+
+  // ========== MOVIE REQUESTS & QUICK FEEDBACK ==========
+  async submitMovieRequest(
+    title: string,
+    note?: string
+  ): Promise<{ success: boolean; normalizedKey: string; count: number }> {
+    const initData = getTelegramInitData();
+    const res = await fetchWithMiniAppContext('/api/requests', {
+      method: 'POST',
+      body: JSON.stringify({ title, note, ...(initData ? { initData } : {}) }),
+    });
+    return parseResponse(res, 'Failed to submit movie request');
+  },
+
+  async submitOrderFeedback(
+    orderId: string,
+    payload: { printRating: number; audioOk: boolean; note?: string }
+  ): Promise<{ success: boolean; feedback: any }> {
+    const initData = getTelegramInitData();
+    const res = await fetchWithMiniAppContext(
+      `/api/orders/${encodeURIComponent(orderId)}/feedback`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ ...payload, ...(initData ? { initData } : {}) }),
+      }
+    );
+    return parseResponse(res, 'Failed to submit feedback');
   },
 
   // ========== ADMIN AUTH ==========
@@ -395,6 +472,37 @@ export const api = {
     });
     const data = await parseResponse<{ movie: Movie }>(res, 'Failed to toggle movie status');
     return data.movie;
+  },
+
+  // ========== ADMIN REQUESTS & FEEDBACK ==========
+  async getAdminMovieRequests(): Promise<{ success: boolean; requests: GroupedMovieRequest[] }> {
+    const res = await fetchWithAuth('/api/admin/requests');
+    return parseResponse(res, 'Failed to load movie requests');
+  },
+
+  async fulfillMovieRequest(
+    normalizedKey: string,
+    payload: { movieTitle: string; movieId?: string }
+  ): Promise<{ success: boolean; fulfilledCount: number; notified: number }> {
+    const res = await fetchWithAuth(
+      `/api/admin/requests/${encodeURIComponent(normalizedKey)}/fulfill`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+    return parseResponse(res, 'Failed to fulfill movie request');
+  },
+
+  async getAdminFeedbackSummary(): Promise<{
+    success: boolean;
+    count: number;
+    avgRating: number;
+    lowAlerts: any[];
+    recent: any[];
+  }> {
+    const res = await fetchWithAuth('/api/admin/feedback/summary');
+    return parseResponse(res, 'Failed to load feedback summary');
   },
 
   // ========== ADMIN SETTINGS ==========
