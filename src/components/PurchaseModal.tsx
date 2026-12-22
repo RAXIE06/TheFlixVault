@@ -21,6 +21,8 @@ import {
   Timer,
   Film,
   RefreshCw,
+  Star,
+  Wallet,
 } from 'lucide-react';
 import QRCode from 'qrcode';
 import { Movie, UpiPaymentOrder, UserOrderRecord, UpiQrOption } from '../types';
@@ -49,7 +51,12 @@ function sanitizeQrOptions(options: UpiQrOption[] | undefined): UpiQrOption[] {
     .filter((q) => {
       if (!q || q.enabled === false) return false;
       const combined = `${q.id || ''} ${q.label || ''}`.toLowerCase();
-      if (combined.includes('qr-3') || combined.includes('qr 3') || combined.includes('bharatpe') || combined.includes('bhim')) {
+      if (
+        combined.includes('qr-3') ||
+        combined.includes('qr 3') ||
+        combined.includes('bharatpe') ||
+        combined.includes('bhim')
+      ) {
         return false;
       }
       return true;
@@ -154,9 +161,17 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
   const [showHowToBuy, setShowHowToBuy] = useState(false);
   const [qrHint, setQrHint] = useState<string | null>(null);
 
+  // Flix Coin (1 FC = ₹1) Wallet Checkout State
   const [creditBalance, setCreditBalance] = useState<number>(0);
-  const [applyCredit, setApplyCredit] = useState<boolean>(false);
+  const [walletPaying, setWalletPaying] = useState<boolean>(false);
   const [redelivering, setRedelivering] = useState<boolean>(false);
+
+  // Quick Post-Order Feedback State
+  const [printRating, setPrintRating] = useState<number>(5);
+  const [audioOk, setAudioOk] = useState<boolean>(true);
+  const [feedbackNote, setFeedbackNote] = useState<string>('');
+  const [feedbackSubmitted, setFeedbackSubmitted] = useState<boolean>(false);
+  const [feedbackSubmitting, setFeedbackSubmitting] = useState<boolean>(false);
 
   const [secondsLeft, setSecondsLeft] = useState<number>(PAYMENT_TIMER_SECONDS);
   const [utrInput, setUtrInput] = useState('');
@@ -165,6 +180,17 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
   const [utrSuccessMsg, setUtrSuccessMsg] = useState<string | null>(null);
 
   const buyerInfo = useMemo(() => getMiniAppBuyerInfo(), [movie]);
+
+  const moviePriceNumeric = useMemo(() => {
+    if (!movie) return 19;
+    if (typeof movie.priceNumeric === 'number' && movie.priceNumeric > 0) return movie.priceNumeric;
+    const parsed = parseFloat(String(movie.priceSample || '').replace(/[^0-9.]/g, ''));
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 19;
+  }, [movie]);
+
+  const canPayWithFlixCoins = Boolean(
+    buyerInfo.telegramUserId && creditBalance >= moviePriceNumeric
+  );
 
   const renderQrFromOrder = async (targetOrder: UpiPaymentOrder, activeQr?: UpiQrOption) => {
     if (activeQr?.qrImageUrl) {
@@ -192,7 +218,8 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
         setUtrInput('');
         setUtrError(null);
         setUtrSuccessMsg(null);
-        setApplyCredit(false);
+        setFeedbackSubmitted(false);
+        setFeedbackNote('');
         setSecondsLeft(PAYMENT_TIMER_SECONDS);
         return;
       }
@@ -202,6 +229,8 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
       setUtrInput('');
       setUtrError(null);
       setUtrSuccessMsg(null);
+      setFeedbackSubmitted(false);
+      setFeedbackNote('');
       setSecondsLeft(PAYMENT_TIMER_SECONDS);
 
       try {
@@ -211,7 +240,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
             api.getPublicSettings() as Promise<any>,
             api.getUserCredits().catch(() => null),
           ]);
-          if (creditRes?.creditBalance && isMounted) {
+          if (creditRes && isMounted) {
             setCreditBalance(Number(creditRes.creditBalance) || 0);
           }
           if (settingsRes?.howToBuyImageUrl && isMounted) {
@@ -237,7 +266,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
           telegramUserId: buyerInfo.telegramUserId,
           telegramUsername: buyerInfo.telegramUsername,
           initData: getTelegramInitData(),
-          creditApplied: 0,
+          useWallet: false,
         });
         if (!isMounted) return;
 
@@ -314,7 +343,34 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
       ? movie.languages.join(' • ')
       : 'Hindi • English • Multi-Audio';
 
-  const recreateOrderWithOptions = async (qrOption: UpiQrOption, useCredit: boolean) => {
+  const handlePayWithFlixCoins = async () => {
+    if (!movie || !canPayWithFlixCoins || walletPaying) return;
+    setWalletPaying(true);
+    setUtrError(null);
+    try {
+      const res = await api.createUpiOrder({
+        movieId: movie.id,
+        packId: 'all_in_one_pack',
+        telegramUserId: buyerInfo.telegramUserId,
+        telegramUsername: buyerInfo.telegramUsername,
+        initData: getTelegramInitData(),
+        useWallet: true,
+      });
+      const verifiedOrder = res.order;
+      setOrder(verifiedOrder);
+      saveOrderToLocalStorage(verifiedOrder);
+      setCreditBalance((prev) => Math.max(0, prev - moviePriceNumeric));
+      setUtrSuccessMsg(
+        `Paid ${moviePriceNumeric} Flix Coins (1 FC = ₹1)! Pack dispatched to @${DELIVERY_BOT_HANDLE} DM.`
+      );
+    } catch (err: any) {
+      setUtrError(err?.message || 'Flix Coin wallet checkout failed.');
+    } finally {
+      setWalletPaying(false);
+    }
+  };
+
+  const handleSelectQrOption = async (qrOption: UpiQrOption) => {
     if (!movie || switchingQr || order?.status === 'verified') return;
     setSelectedQrId(qrOption.id);
     setQrHint(null);
@@ -327,7 +383,6 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
 
     setSwitchingQr(true);
     try {
-      const creditToApply = useCredit && creditBalance > 0 ? Math.min(creditBalance, 10) : 0;
       const res = await api.createUpiOrder({
         movieId: movie.id,
         qrId: qrOption.id,
@@ -335,7 +390,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
         telegramUserId: buyerInfo.telegramUserId,
         telegramUsername: buyerInfo.telegramUsername,
         initData: getTelegramInitData(),
-        creditApplied: creditToApply,
+        useWallet: false,
       });
       setOrder(res.order);
       saveOrderToLocalStorage(res.order);
@@ -345,17 +400,6 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
     } finally {
       setSwitchingQr(false);
     }
-  };
-
-  const handleSelectQrOption = async (qrOption: UpiQrOption) => {
-    await recreateOrderWithOptions(qrOption, applyCredit);
-  };
-
-  const handleToggleCredit = async () => {
-    const next = !applyCredit;
-    setApplyCredit(next);
-    const activeQr = qrOptions.find((q) => q.id === selectedQrId) || qrOptions[0] || DEFAULT_QR_OPTIONS[0];
-    await recreateOrderWithOptions(activeQr, next);
   };
 
   const handleCopyVpa = () => {
@@ -465,6 +509,24 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
       setUtrError(err.message || 'Could not trigger DM redelivery.');
     } finally {
       setRedelivering(false);
+    }
+  };
+
+  const handleSubmitFeedback = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!order || feedbackSubmitting || feedbackSubmitted) return;
+    setFeedbackSubmitting(true);
+    try {
+      await api.submitOrderFeedback(order.orderId, {
+        printRating,
+        audioOk,
+        note: feedbackNote.trim(),
+      });
+      setFeedbackSubmitted(true);
+    } catch {
+      // Ignore
+    } finally {
+      setFeedbackSubmitting(false);
     }
   };
 
@@ -637,55 +699,111 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
 
         {order && !loading && (
           <div className="space-y-4">
-            {/* VERIFIED STATE — Direct Bot DM Pack Delivery */}
+            {/* VERIFIED STATE — Direct Bot DM Pack Delivery + Quick Feedback */}
             {order.status === 'verified' && (
-              <div className="p-4 rounded-xl bg-gradient-to-br from-emerald-950/60 to-purple-950/40 border-2 border-emerald-600/70 space-y-3">
-                <div className="flex items-center gap-2 text-emerald-300 font-bold text-base">
-                  <Check className="w-5 h-5" />
-                  <span>{t.purchaseComplete}</span>
-                </div>
+              <div className="space-y-3">
+                <div className="p-4 rounded-xl bg-gradient-to-br from-emerald-950/60 to-purple-950/40 border-2 border-emerald-600/70 space-y-3">
+                  <div className="flex items-center gap-2 text-emerald-300 font-bold text-base">
+                    <Check className="w-5 h-5" />
+                    <span>{t.purchaseComplete}</span>
+                  </div>
 
-                {utrSuccessMsg && (
-                  <p className="text-xs text-emerald-200 bg-emerald-950/60 border border-emerald-800/50 rounded-lg p-2">
-                    {utrSuccessMsg}
+                  {utrSuccessMsg && (
+                    <p className="text-xs text-emerald-200 bg-emerald-950/60 border border-emerald-800/50 rounded-lg p-2">
+                      {utrSuccessMsg}
+                    </p>
+                  )}
+
+                  <p className="text-xs text-emerald-200/90 leading-relaxed">
+                    ₹<strong className="text-white">{Number(order.payableAmount).toFixed(2)}</strong> —{' '}
+                    {order.deliveryStatus === 'delivered'
+                      ? '480p, 720p & 1080p multi-language files have been sent directly to your Telegram DM.'
+                      : `Open @${DELIVERY_BOT_HANDLE} to claim your all-in-one movie pack.`}
                   </p>
-                )}
 
-                <p className="text-xs text-emerald-200/90 leading-relaxed">
-                  ₹<strong className="text-white">{Number(order.payableAmount).toFixed(2)}</strong> —{' '}
-                  {order.deliveryStatus === 'delivered'
-                    ? '480p, 720p & 1080p multi-language files have been sent directly to your Telegram DM.'
-                    : `Open @${DELIVERY_BOT_HANDLE} to claim your all-in-one movie pack.`}
-                </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <a
+                      href={botClaimUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="py-3 px-4 rounded-xl bg-gradient-to-r from-emerald-600 to-emerald-700 hover:from-emerald-500 hover:to-emerald-600 text-white font-bold text-xs sm:text-sm shadow-lg shadow-emerald-950 transition-all flex items-center justify-center gap-2"
+                    >
+                      <Send className="w-4 h-4" />
+                      <span>
+                        {order.deliveryStatus === 'delivered' ? 'Open Bot DM' : 'Open Bot & Claim'}
+                      </span>
+                      <ExternalLink className="w-4 h-4" />
+                    </a>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  <a
-                    href={botClaimUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="py-3 px-4 rounded-xl bg-gradient-to-r from-emerald-600 to-emerald-700 hover:from-emerald-500 hover:to-emerald-600 text-white font-bold text-xs sm:text-sm shadow-lg shadow-emerald-950 transition-all flex items-center justify-center gap-2"
-                  >
-                    <Send className="w-4 h-4" />
-                    <span>
-                      {order.deliveryStatus === 'delivered' ? 'Open Bot DM' : 'Open Bot & Claim'}
-                    </span>
-                    <ExternalLink className="w-4 h-4" />
-                  </a>
-
-                  <button
-                    type="button"
-                    disabled={redelivering}
-                    onClick={handleRedeliverToDm}
-                    className="py-3 px-3 rounded-xl bg-[#160f29] hover:bg-purple-950/80 border border-purple-700/60 text-purple-200 font-semibold text-xs flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${redelivering ? 'animate-spin' : ''}`} />
-                    <span>{redelivering ? 'Sending...' : 'Re-send Pack to DM'}</span>
-                  </button>
+                    <button
+                      type="button"
+                      disabled={redelivering}
+                      onClick={handleRedeliverToDm}
+                      className="py-3 px-3 rounded-xl bg-[#160f29] hover:bg-purple-950/80 border border-purple-700/60 text-purple-200 font-semibold text-xs flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${redelivering ? 'animate-spin' : ''}`} />
+                      <span>{redelivering ? 'Sending...' : 'Re-send Pack to DM'}</span>
+                    </button>
+                  </div>
                 </div>
 
-                <p className="text-[10px] text-emerald-300/70 text-center">
-                  Private FLX delivery codes are admin-only; files are protected against public leaks.
-                </p>
+                {/* Quick Post-Order Rating */}
+                <form
+                  onSubmit={handleSubmitFeedback}
+                  className="p-3.5 rounded-xl bg-[#130d22] border border-purple-800/50 space-y-2.5 text-xs"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-white">Quick Print Rating</span>
+                    <div className="flex items-center gap-1">
+                      {[1, 2, 3, 4, 5].map((star) => (
+                        <button
+                          key={star}
+                          type="button"
+                          onClick={() => setPrintRating(star)}
+                          className="p-0.5 cursor-pointer"
+                        >
+                          <Star
+                            className={`w-4 h-4 ${
+                              star <= printRating
+                                ? 'text-amber-400 fill-amber-400'
+                                : 'text-zinc-600'
+                            }`}
+                          />
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <label className="flex items-center gap-2 text-zinc-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={audioOk}
+                      onChange={(e) => setAudioOk(e.target.checked)}
+                    />
+                    <span>Audio & subtitles are clear</span>
+                  </label>
+
+                  {!feedbackSubmitted ? (
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={feedbackNote}
+                        onChange={(e) => setFeedbackNote(e.target.value)}
+                        placeholder="Optional 1-line note..."
+                        className="flex-1 px-2.5 py-1.5 rounded-lg bg-black/50 border border-purple-900/60 text-white"
+                      />
+                      <button
+                        type="submit"
+                        disabled={feedbackSubmitting}
+                        className="px-3 py-1.5 rounded-lg bg-purple-600 text-white font-semibold cursor-pointer"
+                      >
+                        {feedbackSubmitting ? '...' : 'Send'}
+                      </button>
+                    </div>
+                  ) : (
+                    <p className="text-emerald-300 font-medium">Thanks for rating this pack!</p>
+                  )}
+                </form>
               </div>
             )}
 
@@ -709,7 +827,6 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
                           ? 'bg-rose-950/70 border-rose-800/60 text-rose-300'
                           : 'bg-purple-950/70 border-purple-700/60 text-purple-200'
                       }`}
-                      title="QR payment window timer"
                     >
                       <Timer className="w-3.5 h-3.5" />
                       <span>{formatCountdown(secondsLeft)}</span>
@@ -723,19 +840,20 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
                   </div>
                 </div>
 
-                {/* Referral Credit Toggle (if available) */}
-                {creditBalance > 0 && (
+                {/* Flix Coin (1 FC = ₹1) Instant Wallet Checkout */}
+                {canPayWithFlixCoins && (
                   <button
                     type="button"
-                    onClick={handleToggleCredit}
-                    className={`w-full px-3 py-2 rounded-xl border text-xs flex items-center justify-between cursor-pointer transition-colors ${
-                      applyCredit
-                        ? 'bg-emerald-950/50 border-emerald-500/70 text-emerald-200'
-                        : 'bg-[#130d22] border-purple-900/60 text-zinc-300'
-                    }`}
+                    disabled={walletPaying}
+                    onClick={handlePayWithFlixCoins}
+                    className="w-full py-3 px-4 rounded-xl bg-gradient-to-r from-violet-600 to-fuchsia-600 hover:from-violet-500 hover:to-fuchsia-500 text-white font-bold text-xs sm:text-sm shadow-lg shadow-purple-950/70 flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
                   >
-                    <span>Apply Referral Credit (₹{creditBalance.toFixed(0)} available)</span>
-                    <span className="font-mono font-bold">{applyCredit ? 'APPLIED' : 'APPLY'}</span>
+                    <Wallet className="w-4 h-4" />
+                    <span>
+                      {walletPaying
+                        ? 'Dispatching Pack...'
+                        : `Pay ${moviePriceNumeric} Flix Coins (Balance: ${creditBalance} FC)`}
+                    </span>
                   </button>
                 )}
 
