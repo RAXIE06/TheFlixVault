@@ -13,6 +13,7 @@ import {
   Check,
   Plus,
   ShieldCheck,
+  Clock,
 } from 'lucide-react';
 import { Movie, MovieBundleFile } from '../../types';
 import { GENRES, AVAILABLE_LANGUAGES, AVAILABLE_ASPECT_RATIOS } from '../../data/movies';
@@ -60,6 +61,11 @@ export const MovieEditModal: React.FC<MovieEditModalProps> = ({
   const [selectedLanguages, setSelectedLanguages] = useState<string[]>(['Hindi', 'English']);
   const [posterAspectRatio, setPosterAspectRatio] = useState<'2:3' | '16:9' | '1:1' | '4:5'>('2:3');
   const [priceSample, setPriceSample] = useState('₹19');
+
+  // Scheduled Price Drop (e.g. ₹19 -> ₹5 after 7 days)
+  const [scheduledPrice, setScheduledPrice] = useState<string>('');
+  const [priceDropDays, setPriceDropDays] = useState<string>('7');
+
   const [director, setDirector] = useState('');
   const [cast, setCast] = useState('');
   const [resolution, setResolution] = useState<'480p' | '720p' | '1080p' | '2K' | '4K' | '8K'>('1080p');
@@ -67,6 +73,7 @@ export const MovieEditModal: React.FC<MovieEditModalProps> = ({
   const [motif, setMotif] = useState<Movie['artwork']['motif']>('nebula');
   const [telegramChannelId, setTelegramChannelId] = useState('');
   const [isFeatured, setIsFeatured] = useState(false);
+  const [heroOrder, setHeroOrder] = useState<number>(0);
   const [isEnabled, setIsEnabled] = useState(true);
 
   // Admin-only private FLX-... delivery code + All-in-One bundle mapping
@@ -87,6 +94,7 @@ export const MovieEditModal: React.FC<MovieEditModalProps> = ({
 
   useEffect(() => {
     if (movie) {
+      const mAny = movie as any;
       setTitle(movie.title);
       setTagline(movie.tagline || '');
       setSynopsis(movie.synopsis);
@@ -99,6 +107,8 @@ export const MovieEditModal: React.FC<MovieEditModalProps> = ({
       );
       setPosterAspectRatio((movie.posterAspectRatio as any) || '2:3');
       setPriceSample(movie.priceSample || '₹19');
+      setScheduledPrice(mAny.scheduledPrice ? String(mAny.scheduledPrice) : '');
+      setPriceDropDays('7');
       setDirector(movie.director);
       setCast(movie.cast.join(', '));
       setResolution((movie.resolution as any) || '1080p');
@@ -106,6 +116,7 @@ export const MovieEditModal: React.FC<MovieEditModalProps> = ({
       setMotif(movie.artwork.motif);
       setTelegramChannelId(movie.telegramChannelId || '');
       setIsFeatured(!!movie.isFeatured);
+      setHeroOrder(Number(mAny.heroOrder || 0));
       setIsEnabled(movie.isEnabled !== false);
 
       setDeliveryCode(movie.deliveryCode || createFlxCode());
@@ -139,6 +150,8 @@ export const MovieEditModal: React.FC<MovieEditModalProps> = ({
       setSelectedLanguages(['Hindi', 'English']);
       setPosterAspectRatio('2:3');
       setPriceSample('₹19');
+      setScheduledPrice('');
+      setPriceDropDays('7');
       setDirector('Elena Vance');
       setCast('Lead Actor, Supporting Actor');
       setResolution('1080p');
@@ -146,6 +159,7 @@ export const MovieEditModal: React.FC<MovieEditModalProps> = ({
       setMotif('nebula');
       setTelegramChannelId('@flixvault_vault_storage');
       setIsFeatured(false);
+      setHeroOrder(0);
       setIsEnabled(true);
 
       setDeliveryCode(createFlxCode());
@@ -388,6 +402,10 @@ export const MovieEditModal: React.FC<MovieEditModalProps> = ({
       : `₹${priceSample.replace(/^[$₹]\s*/, '').trim()}`;
     const numericPrice = parseFloat(formattedPrice.replace(/[^0-9.]/g, '')) || 19;
 
+    const parsedScheduled = parseFloat(scheduledPrice);
+    const hasScheduledDrop = Number.isFinite(parsedScheduled) && parsedScheduled > 0;
+    const dropDaysNum = Math.max(1, Number(priceDropDays) || 7);
+
     const cleanBundleFiles = bundleFiles
       .filter((b) => b.telegramFileId || (b.telegramChatId && b.telegramMessageId) || b.quality)
       .map((b) => ({
@@ -399,7 +417,7 @@ export const MovieEditModal: React.FC<MovieEditModalProps> = ({
         telegramFileId: String(b.telegramFileId || '').trim(),
       }));
 
-    const savedMovie: Movie = {
+    const savedMovie: any = {
       id: movie ? movie.id : `mv-${Date.now().toString().slice(-4)}`,
       title: title.trim(),
       tagline: tagline.trim(),
@@ -412,6 +430,11 @@ export const MovieEditModal: React.FC<MovieEditModalProps> = ({
       posterAspectRatio,
       priceSample: formattedPrice,
       priceNumeric: numericPrice,
+      scheduledPrice: hasScheduledDrop ? parsedScheduled : null,
+      priceDropAt: hasScheduledDrop
+        ? new Date(Date.now() + dropDaysNum * 24 * 60 * 60 * 1000).toISOString()
+        : null,
+      priceDropApplied: false,
       accessType: 'pay_per_movie',
       accessLabel: `All-in-One Pack · ${formattedPrice}`,
       resolution,
@@ -419,6 +442,7 @@ export const MovieEditModal: React.FC<MovieEditModalProps> = ({
       director: director.trim() || 'Director',
       cast: cast.split(',').map((c) => c.trim()).filter(Boolean),
       isFeatured,
+      heroOrder: Number(heroOrder) || (isFeatured ? 1 : 0),
       isEnabled,
       telegramChannelId: telegramChannelId.trim(),
       deliveryCode: (deliveryCode || createFlxCode()).trim().toUpperCase(),
@@ -485,7 +509,7 @@ export const MovieEditModal: React.FC<MovieEditModalProps> = ({
                 {isEditing ? `Edit: ${movie.title}` : 'Add New Movie to Showcase'}
               </h2>
               <p className="text-[11px] text-zinc-400">
-                Configure storefront presentation, MongoDB poster, private FLX code, and 480p/720p/1080p DM pack
+                Configure storefront presentation, MongoDB poster, scheduled price drop, and 480p/720p/1080p DM pack
               </p>
             </div>
           </div>
@@ -582,6 +606,42 @@ export const MovieEditModal: React.FC<MovieEditModalProps> = ({
                     placeholder="2h 15m"
                     className="w-full px-3 py-2 bg-[#140f24] border border-purple-950/70 focus:border-purple-500 rounded-xl text-xs sm:text-sm text-white focus:outline-none"
                   />
+                </div>
+              </div>
+
+              {/* SCHEDULED PRICE DROP (e.g. ₹19 -> ₹5 after 7 days) */}
+              <div className="p-3.5 rounded-xl bg-amber-950/20 border border-amber-700/40 space-y-2.5">
+                <div className="flex items-center gap-1.5 text-xs font-bold text-amber-300">
+                  <Clock className="w-3.5 h-3.5" />
+                  <span>Auto Price Drop (Optional)</span>
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[10px] text-zinc-300 mb-1">
+                      Drop To Price (₹, e.g. 5)
+                    </label>
+                    <input
+                      type="number"
+                      min="1"
+                      value={scheduledPrice}
+                      onChange={(e) => setScheduledPrice(e.target.value)}
+                      placeholder="Leave blank for none"
+                      className="w-full px-3 py-1.5 bg-[#0e0a19] border border-amber-800/50 rounded-lg text-xs text-white font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] text-zinc-300 mb-1">
+                      After Days (e.g. 7)
+                    </label>
+                    <input
+                      type="number"
+                      min="1"
+                      max="90"
+                      value={priceDropDays}
+                      onChange={(e) => setPriceDropDays(e.target.value)}
+                      className="w-full px-3 py-1.5 bg-[#0e0a19] border border-amber-800/50 rounded-lg text-xs text-white font-mono"
+                    />
+                  </div>
                 </div>
               </div>
 
@@ -1050,6 +1110,21 @@ export const MovieEditModal: React.FC<MovieEditModalProps> = ({
                     checked={isFeatured}
                     onChange={(e) => setIsFeatured(e.target.checked)}
                     className="w-4 h-4 accent-purple-600 rounded cursor-pointer"
+                  />
+                </div>
+
+                <div className="pt-2 border-t border-purple-950/60 flex items-center justify-between gap-2">
+                  <div>
+                    <span className="text-xs font-semibold text-white block">Hero Carousel Order</span>
+                    <span className="text-[10px] text-zinc-400">0 = off, 1–3 = auto-swipe slots</span>
+                  </div>
+                  <input
+                    type="number"
+                    min="0"
+                    max="5"
+                    value={heroOrder}
+                    onChange={(e) => setHeroOrder(Number(e.target.value))}
+                    className="w-16 px-2 py-1 rounded bg-[#0c0816] border border-purple-800/60 text-xs text-white font-mono text-center"
                   />
                 </div>
               </div>
