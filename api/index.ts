@@ -117,12 +117,18 @@ const MovieSchema = new mongoose.Schema(
     tagline: String,
     priceSample: String,
     priceNumeric: Number,
+    scheduledPrice: { type: Number, default: null },
+    priceDropAt: { type: Date, default: null },
+    priceDropApplied: { type: Boolean, default: false },
     accessType: String,
     accessLabel: String,
     resolution: String,
     audio: String,
     isFeatured: { type: Boolean, default: false },
+    heroOrder: { type: Number, default: 0 },
     isEnabled: { type: Boolean, default: true },
+    salesCountAll: { type: Number, default: 0 },
+    salesCount7d: { type: Number, default: 0 },
     telegramChannelId: String,
     deliveryCode: { type: String, index: true },
     bundleFiles: { type: [BundleFileSchema], default: [] },
@@ -167,6 +173,7 @@ const OrderSchema = new mongoose.Schema(
     payableAmount: Number,
     discountAmount: Number,
     creditApplied: { type: Number, default: 0 },
+    paidWithWallet: { type: Boolean, default: false },
     status: { type: String, default: 'pending' },
     selectedQrId: String,
     telegramUserId: { type: String, default: '', index: true },
@@ -213,8 +220,10 @@ const UserProfileSchema = new mongoose.Schema(
     telegramUserId: { type: String, required: true, unique: true, index: true },
     telegramUsername: { type: String, default: '' },
     watchlist: { type: [String], default: [] },
-    creditBalance: { type: Number, default: 0 },
+    creditBalance: { type: Number, default: 0 }, // 1 Flix Coin (FC) = ₹1
     referralCode: { type: String, default: '' },
+    referredBy: { type: String, default: '' },
+    referralRewarded: { type: Boolean, default: false },
     referralCount: { type: Number, default: 0 },
   },
   { timestamps: true, strict: false }
@@ -222,6 +231,55 @@ const UserProfileSchema = new mongoose.Schema(
 
 const UserProfileModel =
   mongoose.models.UserProfile || mongoose.model('UserProfile', UserProfileSchema);
+
+const FlixCoinLedgerSchema = new mongoose.Schema(
+  {
+    telegramUserId: { type: String, required: true, index: true },
+    type: {
+      type: String,
+      enum: ['credit', 'debit', 'referral_bonus', 'order_spend', 'topup'],
+      required: true,
+    },
+    amount: { type: Number, required: true },
+    balanceAfter: { type: Number, required: true },
+    refId: { type: String, default: '' },
+    note: { type: String, default: '' },
+  },
+  { timestamps: true }
+);
+
+const FlixCoinLedgerModel =
+  mongoose.models.FlixCoinLedger || mongoose.model('FlixCoinLedger', FlixCoinLedgerSchema);
+
+const MovieRequestSchema = new mongoose.Schema(
+  {
+    rawTitle: { type: String, required: true },
+    normalizedKey: { type: String, required: true, index: true },
+    note: { type: String, default: '' },
+    telegramUserId: { type: String, default: '' },
+    telegramUsername: { type: String, default: '' },
+    status: { type: String, enum: ['open', 'fulfilled'], default: 'open' },
+    fulfilledMovieId: { type: String, default: '' },
+  },
+  { timestamps: true }
+);
+
+const MovieRequestModel =
+  mongoose.models.MovieRequest || mongoose.model('MovieRequest', MovieRequestSchema);
+
+const FeedbackSchema = new mongoose.Schema(
+  {
+    orderId: { type: String, required: true, unique: true, index: true },
+    movieId: { type: String, default: '' },
+    telegramUserId: { type: String, default: '' },
+    printRating: { type: Number, min: 1, max: 5, required: true },
+    audioOk: { type: Boolean, default: true },
+    note: { type: String, default: '' },
+  },
+  { timestamps: true }
+);
+
+const FeedbackModel = mongoose.models.Feedback || mongoose.model('Feedback', FeedbackSchema);
 
 let gridfsBucket: any = null;
 function getBucket() {
@@ -240,7 +298,17 @@ function generateFlxCode(): string {
   return `FLX-${crypto.randomBytes(5).toString('hex').toUpperCase()}`;
 }
 
+function normalizeMovieKey(title: string): string {
+  return String(title || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
 function extractFixedPrice(movie: any): number {
+  if (typeof movie?.priceNumeric === 'number' && movie.priceNumeric > 0) {
+    return Number(movie.priceNumeric.toFixed(2));
+  }
   if (movie?.priceSample) {
     const cleaned = String(movie.priceSample).replace(/[^0-9.]/g, '');
     const parsed = parseFloat(cleaned);
@@ -248,10 +316,124 @@ function extractFixedPrice(movie: any): number {
       return Number(parsed.toFixed(2));
     }
   }
-  if (typeof movie?.priceNumeric === 'number' && movie.priceNumeric > 0) {
-    return Number(movie.priceNumeric.toFixed(2));
-  }
   return 19;
+}
+
+async function applyScheduledPriceDrops() {
+  const now = new Date();
+  const dueMovies = await MovieModel.find({
+    priceDropApplied: { $ne: true },
+    priceDropAt: { $ne: null, $lte: now },
+    scheduledPrice: { $gt: 0 },
+  });
+
+  for (const m of dueMovies) {
+    const nextPrice = Number(m.scheduledPrice);
+    m.priceNumeric = nextPrice;
+    m.priceSample = `₹${nextPrice}`;
+    m.priceDropApplied = true;
+    await m.save();
+  }
+}
+
+async function ensureUserProfile(telegramUserId: string, telegramUsername = '') {
+  const cleanId = String(telegramUserId || '').trim();
+  if (!cleanId) return null;
+  let profile: any = await UserProfileModel.findOne({ telegramUserId: cleanId });
+  if (!profile) {
+    profile = await UserProfileModel.create({
+      telegramUserId: cleanId,
+      telegramUsername,
+      watchlist: [],
+      creditBalance: 0,
+      referralCode: `REF${cleanId.slice(-6)}`,
+    });
+  } else if (telegramUsername && profile.telegramUsername !== telegramUsername) {
+    profile.telegramUsername = telegramUsername;
+    await profile.save();
+  }
+  return profile;
+}
+
+async function creditFlixCoins(
+  telegramUserId: string,
+  amount: number,
+  type: 'credit' | 'referral_bonus' | 'topup',
+  refId: string,
+  note: string
+) {
+  const amt = Math.max(0, Math.round(amount));
+  if (!telegramUserId || amt <= 0) return null;
+  await ensureUserProfile(telegramUserId);
+  const updated: any = await UserProfileModel.findOneAndUpdate(
+    { telegramUserId },
+    { $inc: { creditBalance: amt } },
+    { new: true }
+  );
+  await FlixCoinLedgerModel.create({
+    telegramUserId,
+    type,
+    amount: amt,
+    balanceAfter: Number(updated?.creditBalance || 0),
+    refId,
+    note,
+  });
+  return updated;
+}
+
+async function debitFlixCoinsAtomic(
+  telegramUserId: string,
+  amount: number,
+  refId: string,
+  note: string
+) {
+  const amt = Math.max(0, Math.round(amount));
+  if (!telegramUserId || amt <= 0) return { ok: false, error: 'Invalid coin amount' };
+  const updated: any = await UserProfileModel.findOneAndUpdate(
+    { telegramUserId, creditBalance: { $gte: amt } },
+    { $inc: { creditBalance: -amt } },
+    { new: true }
+  );
+  if (!updated) return { ok: false, error: 'Insufficient Flix Coin balance' };
+  await FlixCoinLedgerModel.create({
+    telegramUserId,
+    type: 'order_spend',
+    amount: -amt,
+    balanceAfter: Number(updated.creditBalance || 0),
+    refId,
+    note,
+  });
+  return { ok: true, profile: updated };
+}
+
+async function awardReferralBonusOnce(buyerTelegramUserId: string, orderId: string) {
+  if (!buyerTelegramUserId) return;
+  const buyer: any = await UserProfileModel.findOne({ telegramUserId: buyerTelegramUserId });
+  if (!buyer || !buyer.referredBy || buyer.referralRewarded) return;
+  if (buyer.referredBy === buyerTelegramUserId) return;
+
+  const bonusPerSide = Number(process.env.REFERRAL_BONUS_FC || 5);
+  await creditFlixCoins(buyer.referredBy, bonusPerSide, 'referral_bonus', orderId, `Referral from ${buyerTelegramUserId}`);
+  await creditFlixCoins(buyerTelegramUserId, bonusPerSide, 'referral_bonus', orderId, `Welcome referral bonus`);
+
+  await UserProfileModel.updateOne(
+    { telegramUserId: buyer.referredBy },
+    { $inc: { referralCount: 1 } }
+  );
+  buyer.referralRewarded = true;
+  await buyer.save();
+}
+
+async function onOrderVerifiedSideEffects(order: any) {
+  if (order.movieId) {
+    await MovieModel.updateOne(
+      { id: order.movieId },
+      { $inc: { salesCountAll: 1, salesCount7d: 1 } }
+    );
+  }
+  if (order.telegramUserId) {
+    await awardReferralBonusOnce(order.telegramUserId, order.orderId);
+  }
 }
 
 function normalizeUtr(raw: unknown): string {
@@ -268,7 +450,7 @@ function maskUtrCode(utr?: string): string | undefined {
 
 function extractTelegramUser(req: any): { telegramUserId: string; telegramUsername: string } {
   const body = req.body || {};
-  let id = String(body.telegramUserId || body.telegramUser?.id || '').trim();
+  let id = String(body.telegramUserId || body.telegramUser?.id || req.query?.telegramUserId || '').trim();
   let username = String(body.telegramUsername || body.telegramUser?.username || '').trim();
 
   const rawInitData = String(body.initData || req.headers['x-telegram-init-data'] || '').trim();
@@ -293,6 +475,7 @@ function sanitizePublicMovie(movie: any) {
   const { deliveryCode: _hidden, ...safe } = movie || {};
   return {
     ...safe,
+    priceNumeric: extractFixedPrice(safe),
     languages:
       Array.isArray(safe.languages) && safe.languages.length > 0
         ? safe.languages
@@ -451,7 +634,7 @@ async function deliverPackToTelegramDm(
         `Movie: *${order.movieTitle}*\n` +
         `Order: \`${order.orderId}\`\n` +
         `Pack: 480p • 720p • 1080p (All Languages)\n` +
-        `Dispatching your pack now...`,
+        `Support: @${SUPPORT_BOT_HANDLE}`,
       parse_mode: 'Markdown',
     });
 
@@ -1069,7 +1252,19 @@ async function verifySingleOrderByUtr(order: any, utr: string) {
 
   await order.save();
 
-  const delivery = await deliverPackToTelegramDm(order);
+  if (order.packId === 'wallet_topup') {
+    await creditFlixCoins(
+      order.telegramUserId,
+      Number(order.payableAmount || 0),
+      'topup',
+      order.orderId,
+      `Wallet top-up UTR ${maskUtrCode(cleanUtr)}`
+    );
+  } else {
+    await onOrderVerifiedSideEffects(order);
+    await deliverPackToTelegramDm(order);
+  }
+
   const refreshed = await OrderModel.findOne({ orderId: order.orderId }).lean();
 
   return {
@@ -1078,11 +1273,11 @@ async function verifySingleOrderByUtr(order: any, utr: string) {
       success: true,
       verified: true,
       message:
-        delivery.deliveryStatus === 'delivered'
-          ? 'Payment verified! All-in-one pack (480p, 720p, 1080p + all languages) sent to your Telegram DM.'
-          : `Payment verified! Open @${BOT_HANDLE} to claim your pack.`,
-      deliveryStatus: delivery.deliveryStatus,
-      claimDeepLink: delivery.claimDeepLink,
+        order.packId === 'wallet_topup'
+          ? `Wallet top-up verified! ${order.payableAmount} Flix Coins (FC) credited.`
+          : 'Payment verified! All-in-one pack dispatched to your Telegram DM.',
+      deliveryStatus: refreshed?.deliveryStatus || order.deliveryStatus,
+      claimDeepLink: order.claimDeepLink,
       maskedUtr: order.maskedUtr,
       order: sanitizeOrderForPublic(refreshed || order),
     },
@@ -1098,6 +1293,7 @@ async function runPaymentVerificationScan(limit: number = 20) {
 
   try {
     await connectDB();
+    await applyScheduledPriceDrops();
 
     if (!isGmailConfigured()) {
       return {
@@ -1170,7 +1366,7 @@ async function runPaymentVerificationScan(limit: number = 20) {
 }
 
 // ============================================================
-// TELEGRAM BOT WEBHOOK (/start claim_<ORDER_ID>)
+// TELEGRAM BOT WEBHOOK (/start claim_ / ref_, /myorders, /find)
 // ============================================================
 app.post('/api/telegram/webhook', async (req, res) => {
   try {
@@ -1181,12 +1377,24 @@ app.post('/api/telegram/webhook', async (req, res) => {
     }
 
     const chatId = String(msg.chat.id);
+    const username = String(msg.from?.username || '');
     const text = String(msg.text).trim();
 
     if (text.startsWith('/start')) {
+      await connectDB();
       const payload = text.replace(/^\/start\s*/i, '').trim();
+
+      if (payload.startsWith('ref_')) {
+        const refCode = payload.replace(/^ref_/i, '').trim();
+        const referrer: any = await UserProfileModel.findOne({ referralCode: refCode }).lean();
+        const profile = await ensureUserProfile(chatId, username);
+        if (profile && referrer && referrer.telegramUserId !== chatId && !profile.referredBy) {
+          profile.referredBy = referrer.telegramUserId;
+          await profile.save();
+        }
+      }
+
       if (payload.startsWith('claim_')) {
-        await connectDB();
         const order = await OrderModel.findOne({
           $or: [{ claimToken: payload }, { claimToken: new RegExp(`^${payload}`) }],
         });
@@ -1209,9 +1417,63 @@ app.post('/api/telegram/webhook', async (req, res) => {
         chat_id: chatId,
         text:
           `🎬 Welcome to *FlixVault*!\n` +
-          `Open the Mini App to buy ₹19 all-in-one movie packs (480p • 720p • 1080p + all languages).`,
+          `1 Flix Coin (FC) = ₹1.\n` +
+          `Commands: /myorders • /find <movie>\n` +
+          `Support: @${SUPPORT_BOT_HANDLE}`,
         parse_mode: 'Markdown',
       });
+      return res.json({ ok: true });
+    }
+
+    if (text.startsWith('/myorders')) {
+      await connectDB();
+      const orders = await OrderModel.find({ telegramUserId: chatId })
+        .sort({ createdAt: -1 })
+        .limit(8)
+        .lean();
+      if (!orders.length) {
+        await callTelegramBotApi('sendMessage', {
+          chat_id: chatId,
+          text: 'Koi orders nahi mile. FlixVault Mini App se pack le sakte ho.',
+        });
+        return res.json({ ok: true });
+      }
+      const lines = orders.map(
+        (o: any) => `• \`${o.orderId}\` — *${o.movieTitle}* (${o.status} / ${o.deliveryStatus})`
+      );
+      await callTelegramBotApi('sendMessage', {
+        chat_id: chatId,
+        text: `📦 *Your Recent Orders*\n${lines.join('\n')}`,
+        parse_mode: 'Markdown',
+      });
+      return res.json({ ok: true });
+    }
+
+    if (text.startsWith('/find')) {
+      await connectDB();
+      const q = text.replace(/^\/find\s*/i, '').trim();
+      const movies = await MovieModel.find({
+        isEnabled: { $ne: false },
+        title: new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'),
+      })
+        .limit(5)
+        .lean();
+      if (!movies.length) {
+        await callTelegramBotApi('sendMessage', {
+          chat_id: chatId,
+          text: `No movies found for "${q}". Mini App mein request bhej sakte ho.`,
+        });
+        return res.json({ ok: true });
+      }
+      const lines = movies.map(
+        (m: any) => `• *${m.title}* — ₹${extractFixedPrice(m)}`
+      );
+      await callTelegramBotApi('sendMessage', {
+        chat_id: chatId,
+        text: `🔎 *Matches*\n${lines.join('\n')}`,
+        parse_mode: 'Markdown',
+      });
+      return res.json({ ok: true });
     }
 
     res.json({ ok: true });
@@ -1264,11 +1526,17 @@ app.get('/api/health', async (_req, res) => {
 app.get('/api/movies', async (req, res) => {
   try {
     await connectDB();
+    await applyScheduledPriceDrops();
     const lang = String(req.query?.language || '').trim().toLowerCase();
     const search = String(req.query?.search || '').trim().toLowerCase();
+    const trending = String(req.query?.trending || '') === '1';
+
+    const sortQuery: any = trending
+      ? { salesCount7d: -1, salesCountAll: -1, createdAt: -1 }
+      : { isFeatured: -1, heroOrder: 1, createdAt: -1 };
 
     const movies = await MovieModel.find({ isEnabled: { $ne: false } })
-      .sort({ isFeatured: -1, createdAt: -1 })
+      .sort(sortQuery)
       .lean();
 
     const filtered = movies
@@ -1278,7 +1546,7 @@ app.get('/api/movies', async (req, res) => {
           if (!langs.some((l) => String(l).toLowerCase().includes(lang))) return false;
         }
         if (search) {
-          const hay = `${m.title || ''} ${m.tagline || ''} ${(m.genres || []).join(' ')}`.toLowerCase();
+          const hay = `${m.title || ''} ${m.tagline || ''} ${(m.genres || []).join(' ')} ${m.year || ''}`.toLowerCase();
           if (!hay.includes(search)) return false;
         }
         return true;
@@ -1365,7 +1633,7 @@ app.get('/api/movies/:id/poster', async (req, res) => {
 });
 
 // ============================================================
-// WATCHLIST & REFERRAL CREDITS
+// PROFILE, WATCHLIST, FLIX COIN WALLET & REFERRAL
 // ============================================================
 app.post('/api/user/watchlist/toggle', async (req, res) => {
   try {
@@ -1376,21 +1644,11 @@ app.post('/api/user/watchlist/toggle', async (req, res) => {
       return res.json({ success: true, watchlist: [] });
     }
 
-    let profile: any = await UserProfileModel.findOne({ telegramUserId });
-    if (!profile) {
-      profile = new UserProfileModel({
-        telegramUserId,
-        telegramUsername,
-        watchlist: [movieId],
-        referralCode: `REF${telegramUserId.slice(-6)}`,
-      });
-    } else {
-      const set = new Set<string>(profile.watchlist || []);
-      if (set.has(movieId)) set.delete(movieId);
-      else set.add(movieId);
-      profile.watchlist = Array.from(set);
-      if (telegramUsername) profile.telegramUsername = telegramUsername;
-    }
+    const profile: any = await ensureUserProfile(telegramUserId, telegramUsername);
+    const set = new Set<string>(profile.watchlist || []);
+    if (set.has(movieId)) set.delete(movieId);
+    else set.add(movieId);
+    profile.watchlist = Array.from(set);
     await profile.save();
     res.json({ success: true, watchlist: profile.watchlist });
   } catch (err: any) {
@@ -1403,33 +1661,210 @@ app.get('/api/user/credits', async (req, res) => {
     await connectDB();
     const { telegramUserId } = extractTelegramUser(req);
     if (!telegramUserId) {
-      return res.json({ success: true, creditBalance: 0, referralCount: 0 });
+      return res.json({ success: true, creditBalance: 0, referralCount: 0, referralCode: '' });
     }
-    const profile: any = await UserProfileModel.findOne({ telegramUserId }).lean();
+    const profile: any = await ensureUserProfile(telegramUserId);
     res.json({
       success: true,
       creditBalance: Number(profile?.creditBalance || 0),
       referralCode: profile?.referralCode || `REF${telegramUserId.slice(-6)}`,
+      referralLink: `https://t.me/${BOT_HANDLE}?start=ref_${profile?.referralCode || `REF${telegramUserId.slice(-6)}`}`,
       referralCount: Number(profile?.referralCount || 0),
+      watchlist: profile?.watchlist || [],
     });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
 });
 
+app.get('/api/user/wallet/ledger', async (req, res) => {
+  try {
+    await connectDB();
+    const { telegramUserId } = extractTelegramUser(req);
+    if (!telegramUserId) return res.json({ success: true, balance: 0, entries: [] });
+    const profile: any = await ensureUserProfile(telegramUserId);
+    const entries = await FlixCoinLedgerModel.find({ telegramUserId })
+      .sort({ createdAt: -1 })
+      .limit(25)
+      .lean();
+    res.json({
+      success: true,
+      balance: Number(profile?.creditBalance || 0),
+      rate: '1 FC = ₹1',
+      entries,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/user/wallet/topup', async (req, res) => {
+  try {
+    await connectDB();
+    const { telegramUserId, telegramUsername } = extractTelegramUser(req);
+    const amount = Number(req.body?.amount || 0);
+    if (!telegramUserId) return res.status(400).json({ error: 'Telegram user ID required' });
+    if (![50, 100, 200, 500].includes(amount)) {
+      return res.status(400).json({ error: 'Top-up slabs: 50, 100, 200, 500' });
+    }
+    await ensureUserProfile(telegramUserId, telegramUsername);
+
+    const settings: any = await SettingsModel.findOne({ key: 'global' }).lean();
+    const cleanVpa = String(settings?.upiConfig?.upiVpa || process.env.UPI_VPA || 'flixvault@upi').trim();
+    const cleanPayee = String(settings?.upiConfig?.payeeName || 'FlixVault Cinema').replace(/\s+/g, '_');
+    const orderId = `FC-${Date.now().toString(36).toUpperCase()}`;
+    const upiString = `upi://pay?pa=${cleanVpa}&pn=${cleanPayee}&am=${amount.toFixed(2)}&cu=INR&tn=${orderId}`;
+
+    const order = await OrderModel.create({
+      orderId,
+      movieId: 'wallet_topup',
+      movieTitle: `${amount} Flix Coins (FC) Top-Up`,
+      packId: 'wallet_topup',
+      packLabel: '1 FC = ₹1 Wallet Balance',
+      originalPrice: amount,
+      payableAmount: amount,
+      status: 'pending',
+      telegramUserId,
+      telegramUsername,
+      expiresAt: new Date(Date.now() + 15 * 60 * 1000),
+      upiVpa: cleanVpa,
+      payeeName: cleanPayee,
+      qrString: upiString,
+      upiPaymentUri: upiString,
+      upiPayeeName: cleanPayee,
+    });
+
+    res.json({ success: true, order: sanitizeOrderForPublic(order) });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // ============================================================
-// ORDER ROUTES (Fixed Pack Amount + Dual QR + Bot DM Auto-Delivery)
+// MOVIE REQUEST QUEUE & QUICK POST-ORDER FEEDBACK
+// ============================================================
+app.post('/api/requests', async (req, res) => {
+  try {
+    await connectDB();
+    const title = String(req.body?.title || '').trim();
+    const note = String(req.body?.note || '').trim().slice(0, 200);
+    if (title.length < 2) return res.status(400).json({ error: 'Movie name required' });
+    const { telegramUserId, telegramUsername } = extractTelegramUser(req);
+
+    const normalizedKey = normalizeMovieKey(title);
+    await MovieRequestModel.create({
+      rawTitle: title,
+      normalizedKey,
+      note,
+      telegramUserId,
+      telegramUsername,
+      status: 'open',
+    });
+
+    const totalForKey = await MovieRequestModel.countDocuments({
+      normalizedKey,
+      status: 'open',
+    });
+    res.json({ success: true, normalizedKey, count: totalForKey });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/orders/:orderId/feedback', async (req, res) => {
+  try {
+    await connectDB();
+    const printRating = Number(req.body?.printRating || 0);
+    const audioOk = req.body?.audioOk !== false;
+    const note = String(req.body?.note || '').trim().slice(0, 240);
+    if (printRating < 1 || printRating > 5) {
+      return res.status(400).json({ error: 'printRating must be 1..5' });
+    }
+
+    const order: any = await OrderModel.findOne({ orderId: req.params.orderId }).lean();
+    if (!order || order.status !== 'verified') {
+      return res.status(400).json({ error: 'Feedback allowed only for verified orders' });
+    }
+
+    const fb = await FeedbackModel.findOneAndUpdate(
+      { orderId: order.orderId },
+      {
+        orderId: order.orderId,
+        movieId: order.movieId,
+        telegramUserId: order.telegramUserId || '',
+        printRating,
+        audioOk,
+        note,
+      },
+      { upsert: true, new: true }
+    );
+    res.json({ success: true, feedback: fb });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ============================================================
+// ORDER ROUTES (Fixed Pack Amount + Flix Coin Wallet + Dual QR)
 // ============================================================
 app.post('/api/orders/create', async (req, res) => {
   try {
     await connectDB();
-    const { movieId, qrId, packId, creditApplied } = req.body || {};
+    await applyScheduledPriceDrops();
+    const { movieId, qrId, packId, useWallet } = req.body || {};
     const { telegramUserId, telegramUsername } = extractTelegramUser(req);
     if (!movieId) return res.status(400).json({ error: 'movieId is required' });
 
     const movie = await MovieModel.findOne({ id: movieId }).lean();
     if (!movie) {
       return res.status(404).json({ error: `Movie ${movieId} not found.` });
+    }
+
+    const fixedPrice = extractFixedPrice(movie);
+    const orderId = `FLX-${Date.now().toString(36).toUpperCase()}-${Math.random()
+      .toString(36)
+      .slice(2, 6)
+      .toUpperCase()}`;
+
+    // Instant Flix Coin (1 FC = ₹1) wallet checkout
+    if (useWallet && telegramUserId) {
+      const debit = await debitFlixCoinsAtomic(
+        telegramUserId,
+        fixedPrice,
+        orderId,
+        `Pack: ${movie.title}`
+      );
+      if (!debit.ok) {
+        return res.status(400).json({ error: debit.error || 'Insufficient Flix Coins' });
+      }
+
+      const claimToken = `claim_${orderId}_${crypto.randomBytes(2).toString('hex')}`;
+      const claimDeepLink = `https://t.me/${BOT_HANDLE}?start=${encodeURIComponent(claimToken)}`;
+      const walletOrder = await OrderModel.create({
+        orderId,
+        movieId: movie.id,
+        movieTitle: movie.title,
+        packId: packId || 'all_in_one_pack',
+        packLabel: '480p + 720p + 1080p All Languages',
+        originalPrice: fixedPrice,
+        creditApplied: fixedPrice,
+        discountAmount: fixedPrice,
+        payableAmount: 0,
+        paidWithWallet: true,
+        status: 'verified',
+        verifiedAt: new Date(),
+        verificationReason: 'Paid via Flix Coin wallet (1 FC = ₹1)',
+        telegramUserId,
+        telegramUsername,
+        deliveryStatus: 'pending',
+        claimToken,
+        claimDeepLink,
+      });
+
+      await onOrderVerifiedSideEffects(walletOrder);
+      await deliverPackToTelegramDm(walletOrder);
+      const fresh = await OrderModel.findOne({ orderId }).lean();
+      return res.json({ success: true, order: sanitizeOrderForPublic(fresh || walletOrder) });
     }
 
     const settings: any = await SettingsModel.findOne({ key: 'global' }).lean();
@@ -1446,19 +1881,11 @@ app.post('/api/orders/create', async (req, res) => {
         payeeName: settings?.upiConfig?.payeeName || 'FlixVault Cinema',
       };
 
-    const fixedPrice = extractFixedPrice(movie);
-    const safeCredit = Math.max(0, Math.min(Number(creditApplied || 0), Math.max(0, fixedPrice - 1)));
-    const payableAmount = Number(Math.max(1, fixedPrice - safeCredit).toFixed(2));
-
-    const orderId = `FLX-${Date.now().toString(36).toUpperCase()}-${Math.random()
-      .toString(36)
-      .slice(2, 6)
-      .toUpperCase()}`;
     const claimToken = `claim_${orderId}_${crypto.randomBytes(2).toString('hex')}`;
     const claimDeepLink = `https://t.me/${BOT_HANDLE}?start=${encodeURIComponent(claimToken)}`;
     const expiresAt = new Date(Date.now() + 15 * 60 * 1000);
 
-    const amountStr = payableAmount.toFixed(2);
+    const amountStr = fixedPrice.toFixed(2);
     const cleanPayeeName = String(chosenQr.payeeName || settings?.upiConfig?.payeeName || 'FlixVault Cinema')
       .trim()
       .replace(/\s+/g, '_');
@@ -1475,9 +1902,9 @@ app.post('/api/orders/create', async (req, res) => {
       packId: packId || 'all_in_one_pack',
       packLabel: '480p + 720p + 1080p All Languages',
       originalPrice: fixedPrice,
-      creditApplied: safeCredit,
-      payableAmount,
-      discountAmount: safeCredit,
+      creditApplied: 0,
+      payableAmount: fixedPrice,
+      discountAmount: 0,
       status: 'pending',
       selectedQrId: chosenQr.id || 'slice',
       telegramUserId,
@@ -1688,7 +2115,7 @@ app.post('/api/auth/logout', (_req, res) => {
 });
 
 // ============================================================
-// ADMIN MOVIES
+// ADMIN MOVIES, REQUESTS & FEEDBACK
 // ============================================================
 app.get('/api/admin/movies', requireAdmin, async (_req, res) => {
   try {
@@ -1806,6 +2233,81 @@ app.patch('/api/admin/movies/:id/toggle', requireAdmin, async (req, res) => {
     movie.isEnabled = !movie.isEnabled;
     await movie.save();
     res.json({ success: true, movie });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/admin/requests', requireAdmin, async (_req, res) => {
+  try {
+    await connectDB();
+    const grouped = await MovieRequestModel.aggregate([
+      { $match: { status: 'open' } },
+      {
+        $group: {
+          _id: '$normalizedKey',
+          sampleTitle: { $first: '$rawTitle' },
+          count: { $sum: 1 },
+          lastRequestedAt: { $max: '$createdAt' },
+          telegramUserIds: { $addToSet: '$telegramUserId' },
+        },
+      },
+      { $sort: { count: -1, lastRequestedAt: -1 } },
+      { $limit: 50 },
+    ]);
+    res.json({ success: true, requests: grouped });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/admin/requests/:normalizedKey/fulfill', requireAdmin, async (req, res) => {
+  try {
+    await connectDB();
+    const key = decodeURIComponent(req.params.normalizedKey);
+    const movieTitle = String(req.body?.movieTitle || key).trim();
+    const movieId = String(req.body?.movieId || '').trim();
+
+    const openReqs: any[] = await MovieRequestModel.find({
+      normalizedKey: key,
+      status: 'open',
+    }).lean();
+
+    await MovieRequestModel.updateMany(
+      { normalizedKey: key, status: 'open' },
+      { $set: { status: 'fulfilled', fulfilledMovieId: movieId } }
+    );
+
+    const uniqueChats = Array.from(
+      new Set(openReqs.map((r) => String(r.telegramUserId || '').trim()).filter(Boolean))
+    );
+    let notified = 0;
+    for (const chatId of uniqueChats) {
+      try {
+        await callTelegramBotApi('sendMessage', {
+          chat_id: chatId,
+          text: `🎬 Your requested movie *${movieTitle}* is now LIVE on FlixVault!`,
+          parse_mode: 'Markdown',
+        });
+        notified++;
+      } catch {}
+    }
+
+    res.json({ success: true, fulfilledCount: openReqs.length, notified });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/admin/feedback/summary', requireAdmin, async (_req, res) => {
+  try {
+    await connectDB();
+    const all = await FeedbackModel.find({}).sort({ createdAt: -1 }).limit(100).lean();
+    const avgRating = all.length
+      ? Number((all.reduce((s: number, f: any) => s + Number(f.printRating || 0), 0) / all.length).toFixed(2))
+      : 0;
+    const lowAlerts = all.filter((f: any) => Number(f.printRating) <= 2 || f.audioOk === false);
+    res.json({ success: true, count: all.length, avgRating, lowAlerts, recent: all.slice(0, 20) });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
@@ -2012,6 +2514,7 @@ app.post('/api/admin/orders/:orderId/verify-and-deliver', requireAdmin, async (r
     const order = await OrderModel.findOne({ orderId });
     if (!order) return res.status(404).json({ error: 'Order not found' });
 
+    const wasVerified = order.status === 'verified';
     const cleanUtr = normalizeUtr(req.body?.utr || order.matchedUtr || order.userUtr) || 'MANUAL-ADMIN';
     order.status = 'verified';
     order.verifiedAt = new Date();
@@ -2024,7 +2527,15 @@ app.post('/api/admin/orders/:orderId/verify-and-deliver', requireAdmin, async (r
     }
     await order.save();
 
-    const delivery = await deliverPackToTelegramDm(order);
+    if (!wasVerified) {
+      if (order.packId === 'wallet_topup') {
+        await creditFlixCoins(order.telegramUserId, Number(order.payableAmount || 0), 'topup', orderId, 'Admin top-up verify');
+      } else {
+        await onOrderVerifiedSideEffects(order);
+      }
+    }
+
+    const delivery = order.packId === 'wallet_topup' ? { deliveryStatus: 'wallet_credited' } : await deliverPackToTelegramDm(order);
     const fresh = await OrderModel.findOne({ orderId }).lean();
     res.json({ success: true, delivery, order: fresh });
   } catch (err: any) {
@@ -2039,6 +2550,7 @@ app.post('/api/admin/orders/:orderId/verify-manual', requireAdmin, async (req, r
     const order = await OrderModel.findOne({ orderId });
     if (!order) return res.status(404).json({ error: 'Order not found' });
 
+    const wasVerified = order.status === 'verified';
     const cleanUtr = normalizeUtr(req.body?.utr) || 'MANUAL-ADMIN';
     order.status = 'verified';
     order.verifiedAt = new Date();
@@ -2058,7 +2570,16 @@ app.post('/api/admin/orders/:orderId/verify-manual', requireAdmin, async (req, r
     }
 
     await order.save();
-    await deliverPackToTelegramDm(order);
+    if (!wasVerified) {
+      if (order.packId === 'wallet_topup') {
+        await creditFlixCoins(order.telegramUserId, Number(order.payableAmount || 0), 'topup', orderId, 'Admin manual top-up');
+      } else {
+        await onOrderVerifiedSideEffects(order);
+      }
+    }
+    if (order.packId !== 'wallet_topup') {
+      await deliverPackToTelegramDm(order);
+    }
 
     const fresh = await OrderModel.findOne({ orderId }).lean();
     res.json({ success: true, order: fresh });
