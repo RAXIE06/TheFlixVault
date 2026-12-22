@@ -20,6 +20,9 @@ export interface Movie {
   tagline: string;
   priceSample: string; // e.g. "₹19"
   priceNumeric?: number; // Base price number e.g. 19
+  scheduledPrice?: number | null; // Scheduled price drop target (e.g. 5)
+  priceDropAt?: string | Date | null; // ISO timestamp for auto price drop
+  priceDropApplied?: boolean;
   accessType: 'pay_per_movie';
   accessLabel: string; // e.g. "All-in-One Pack · ₹19"
   resolution: '480p' | '720p' | '1080p' | '2K' | '4K' | '8K';
@@ -27,7 +30,10 @@ export interface Movie {
   languages?: string[]; // Multiple languages (Hindi, English, Tamil, etc.)
   posterAspectRatio?: '2:3' | '16:9' | '1:1' | '4:5'; // Poster display aspect ratio
   isFeatured?: boolean;
+  heroOrder?: number; // 0 = off, 1-3 = auto-swipe hero slots
   isEnabled?: boolean; // Controls whether this movie is published to the public storefront
+  salesCountAll?: number;
+  salesCount7d?: number;
   telegramChannelId?: string; // Optional vault/backup channel ID or handle
   deliveryCode?: string; // Admin-only private FLX-... code (never exposed in public API)
   bundleFiles?: MovieBundleFile[]; // All-in-one pack files (480p/720p/1080p + languages)
@@ -97,6 +103,7 @@ export interface UpiPaymentOrder {
   packLabel?: string;
   originalPrice: number;
   creditApplied?: number;
+  paidWithWallet?: boolean;
   payableAmount: number;
   expectedAmountPaise?: number;
   currency: 'INR';
