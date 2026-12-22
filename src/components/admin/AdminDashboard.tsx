@@ -30,6 +30,7 @@ import {
   KeyRound,
   Eye,
   EyeOff,
+  MessageSquarePlus,
 } from 'lucide-react';
 import {
   Movie,
@@ -46,7 +47,7 @@ import { MobilePreviewModal } from './MobilePreviewModal';
 import { TelegramConfigSection } from './TelegramConfigSection';
 import { GmailVerificationSection } from './GmailVerificationSection';
 import { AdminAnalyticsTab } from './AdminAnalyticsTab';
-import { api } from '../../services/api';
+import { api, GroupedMovieRequest } from '../../services/api';
 
 interface AdminDashboardProps {
   movies: Movie[];
@@ -83,7 +84,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onLogout,
 }) => {
   const [activeTab, setActiveTab] = useState<
-    'analytics' | 'movies' | 'storefront' | 'upi' | 'telegram' | 'gmail'
+    'analytics' | 'movies' | 'storefront' | 'upi' | 'telegram' | 'gmail' | 'requests'
   >('movies');
 
   const [editModalOpen, setEditModalOpen] = useState(false);
@@ -96,6 +97,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const [revealedCodeIds, setRevealedCodeIds] = useState<Record<string, boolean>>({});
   const [overridingOrderId, setOverridingOrderId] = useState<string | null>(null);
+
+  // Movie Requests & Feedback State
+  const [groupedRequests, setGroupedRequests] = useState<GroupedMovieRequest[]>([]);
+  const [loadingRequests, setLoadingRequests] = useState(false);
+  const [fulfillingKey, setFulfillingKey] = useState<string | null>(null);
+  const [feedbackSummary, setFeedbackSummary] = useState<{
+    count: number;
+    avgRating: number;
+    lowAlerts: any[];
+    recent: any[];
+  }>({ count: 0, avgRating: 0, lowAlerts: [], recent: [] });
 
   const [upiOrders, setUpiOrders] = useState<UpiPaymentOrder[]>([]);
   const [orderSearchQuery, setOrderSearchQuery] = useState('');
@@ -205,11 +217,54 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   };
 
+  const loadRequestsAndFeedback = async () => {
+    setLoadingRequests(true);
+    try {
+      const [reqRes, fbRes] = await Promise.all([
+        api.getAdminMovieRequests().catch(() => ({ requests: [] })),
+        api.getAdminFeedbackSummary().catch(() => ({
+          count: 0,
+          avgRating: 0,
+          lowAlerts: [],
+          recent: [],
+        })),
+      ]);
+      setGroupedRequests(reqRes?.requests || []);
+      setFeedbackSummary({
+        count: Number(fbRes?.count || 0),
+        avgRating: Number(fbRes?.avgRating || 0),
+        lowAlerts: fbRes?.lowAlerts || [],
+        recent: fbRes?.recent || [],
+      });
+    } finally {
+      setLoadingRequests(false);
+    }
+  };
+
   useEffect(() => {
     if (activeTab === 'upi') {
       loadUpiData();
+    } else if (activeTab === 'requests') {
+      loadRequestsAndFeedback();
     }
   }, [activeTab]);
+
+  const handleFulfillRequest = async (item: GroupedMovieRequest) => {
+    setFulfillingKey(item._id);
+    try {
+      const res = await api.fulfillMovieRequest(item._id, {
+        movieTitle: item.sampleTitle,
+      });
+      setNotification(
+        `✅ Fulfilled "${item.sampleTitle}" (×${item.count}) — notified ${res.notified} user(s) via DM.`
+      );
+      await loadRequestsAndFeedback();
+    } catch (err: any) {
+      setNotification(`❌ Fulfill failed: ${err.message}`);
+    } finally {
+      setFulfillingKey(null);
+    }
+  };
 
   const loadUpiData = async () => {
     setLoadingOrders(true);
@@ -418,7 +473,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         <div className="flex-1">
           <strong className="font-semibold text-amber-300">Bot DM All-in-One Pack Mode: </strong>
           <span>
-            Fixed ₹19 pack (480p/720p/1080p + all languages), Slice &amp; FamPay dual QR, admin-only FLX codes, and one-time UTR verification.
+            Flix Coin wallet (1 FC = ₹1), Slice &amp; FamPay dual QR, movie request queue, and one-time UTR verification.
           </span>
         </div>
       </div>
@@ -458,6 +513,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             >
               <Film className="w-3.5 h-3.5" />
               <span>Movie Management ({movies.length})</span>
+            </button>
+            <button
+              onClick={() => setActiveTab('requests')}
+              className={`px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap ${
+                activeTab === 'requests' ? 'bg-purple-600 text-white' : 'text-zinc-400 hover:text-white'
+              }`}
+            >
+              <MessageSquarePlus className="w-3.5 h-3.5" />
+              <span>Requests &amp; Ratings</span>
             </button>
             <button
               onClick={() => setActiveTab('storefront')}
@@ -509,6 +573,90 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         </div>
 
         {activeTab === 'analytics' && <AdminAnalyticsTab />}
+
+        {activeTab === 'requests' && (
+          <div className="space-y-6">
+            {/* Quick Feedback Summary */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div className="p-4 rounded-2xl bg-[#0e0a19] border border-purple-950/60">
+                <span className="text-[10px] font-mono uppercase text-zinc-400 block">Avg Print Rating</span>
+                <span className="text-2xl font-extrabold text-amber-400 mt-1 block">
+                  {feedbackSummary.avgRating || '—'} / 5
+                </span>
+              </div>
+              <div className="p-4 rounded-2xl bg-[#0e0a19] border border-purple-950/60">
+                <span className="text-[10px] font-mono uppercase text-zinc-400 block">Total Ratings</span>
+                <span className="text-2xl font-extrabold text-white mt-1 block">
+                  {feedbackSummary.count}
+                </span>
+              </div>
+              <div className="p-4 rounded-2xl bg-[#0e0a19] border border-purple-950/60">
+                <span className="text-[10px] font-mono uppercase text-zinc-400 block">Low-Rating Alerts</span>
+                <span className="text-2xl font-extrabold text-rose-400 mt-1 block">
+                  {feedbackSummary.lowAlerts.length}
+                </span>
+              </div>
+            </div>
+
+            {/* Grouped Movie Request Queue (KGF ×10) */}
+            <div className="p-5 sm:p-6 rounded-2xl bg-[#0e0a19] border border-purple-950/60 space-y-4">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="font-bold text-white text-base font-['Outfit']">
+                    Movie Request Queue (Grouped Demand)
+                  </h3>
+                  <p className="text-xs text-zinc-400 mt-0.5">
+                    Normalized requests with one-tap Fulfill &amp; Notify bot DM alert.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={loadRequestsAndFeedback}
+                  disabled={loadingRequests}
+                  className="p-2 rounded-xl text-zinc-400 hover:text-white bg-[#140f24] border border-purple-950/70 cursor-pointer"
+                >
+                  <RefreshCw className={`w-4 h-4 ${loadingRequests ? 'animate-spin' : ''}`} />
+                </button>
+              </div>
+
+              {groupedRequests.length === 0 ? (
+                <div className="p-6 text-center text-xs text-zinc-500 rounded-xl bg-[#120d20] border border-purple-950/40">
+                  No open movie requests right now.
+                </div>
+              ) : (
+                <div className="divide-y divide-purple-950/40 border border-purple-950/50 rounded-xl overflow-hidden bg-[#120d20]">
+                  {groupedRequests.map((item) => (
+                    <div
+                      key={item._id}
+                      className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+                    >
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <span className="font-bold text-white text-sm">{item.sampleTitle}</span>
+                          <span className="px-2 py-0.5 rounded-full text-[11px] font-mono font-bold bg-purple-600/30 border border-purple-400/50 text-purple-200">
+                            ×{item.count}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-zinc-400 font-mono mt-0.5">
+                          Key: {item._id} · Last: {new Date(item.lastRequestedAt).toLocaleString()}
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={fulfillingKey === item._id}
+                        onClick={() => handleFulfillRequest(item)}
+                        className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold cursor-pointer disabled:opacity-50 shrink-0"
+                      >
+                        {fulfillingKey === item._id ? 'Notifying...' : 'Fulfill & Notify'}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
 
         {activeTab === 'movies' && (
           <div className="space-y-4">
