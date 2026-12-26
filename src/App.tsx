@@ -551,7 +551,7 @@ export default function App() {
 
           <button
             type="button"
-            onClick={openProfileSheet}
+            onClick={openWalletSheet}
             aria-label="Profile"
             className="w-8 h-8 rounded-full bg-purple-600/35 border border-purple-400/55 flex items-center justify-center text-purple-100 cursor-pointer"
           >
