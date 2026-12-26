@@ -1,4 +1,18 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import {
+  Home,
+  LayoutGrid,
+  Package,
+  User,
+  Search,
+  Play,
+  Headphones,
+  Globe,
+  ChevronRight,
+  Crown,
+  Sparkles,
+  X,
+} from 'lucide-react';
 import { Movie, TelegramConfig, InfoModalContent, TelegramMiniAppUser } from './types';
 import {
   INITIAL_TELEGRAM_CONFIG,
@@ -6,8 +20,6 @@ import {
   resolveSecondaryMovies,
 } from './data/movies';
 import { api, setTelegramInitData, FlixCoinLedgerEntry } from './services/api';
-import { Header } from './components/Header';
-import { FeaturedHero } from './components/FeaturedHero';
 import { MovieDetailsModal } from './components/MovieDetailsModal';
 import { PurchaseModal } from './components/PurchaseModal';
 import { AdminAccessModal } from './components/AdminAccessModal';
@@ -77,7 +89,9 @@ export default function App() {
 
   const [selectedLanguageFilter, setSelectedLanguageFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [debouncedSearch, setDebouncedSearch] = useState<string>('');
   const [trendingOnly, setTrendingOnly] = useState<boolean>(false);
+  const [showAllMovies, setShowAllMovies] = useState<boolean>(false);
   const [watchlistIds, setWatchlistIds] = useState<string[]>(() => {
     try {
       const saved = JSON.parse(localStorage.getItem('flixvault_watchlist') || '[]');
@@ -131,6 +145,11 @@ export default function App() {
   );
 
   useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedSearch(searchQuery.trim()), 250);
+    return () => window.clearTimeout(timer);
+  }, [searchQuery]);
+
+  useEffect(() => {
     const ctx = initTelegramWebApp();
     setTgContext(ctx);
 
@@ -167,7 +186,7 @@ export default function App() {
         const [moviesRes, healthRes] = await Promise.all([
           api.getPublicMovies({
             language: selectedLanguageFilter !== 'all' ? selectedLanguageFilter : undefined,
-            search: searchQuery.trim() || undefined,
+            search: debouncedSearch || undefined,
             trending: trendingOnly,
           }),
           api.checkHealth(),
@@ -195,7 +214,7 @@ export default function App() {
       setStorageSource('offline');
       setDbStatus({ connected: false, fallback: true });
     }
-  }, [selectedLanguageFilter, searchQuery, trendingOnly]);
+  }, [selectedLanguageFilter, debouncedSearch, trendingOnly]);
 
   // LOAD ANNOUNCEMENT & BOT HANDLE
   const loadAnnouncement = useCallback(async () => {
@@ -291,6 +310,15 @@ export default function App() {
   }, [heroMovies.length, heroPaused, currentRoute]);
 
   const activeHeroMovie = heroMovies[heroIndex % Math.max(1, heroMovies.length)] || null;
+  const primaryFeaturedMovie = activeHeroMovie || resolveFeaturedMovie(movies);
+
+  const secondaryMovies = useMemo(() => {
+    if (currentRoute === '/library') {
+      return movies.filter((m) => watchlistIds.includes(m.id));
+    }
+    if (showAllMovies) return movies;
+    return resolveSecondaryMovies(movies, primaryFeaturedMovie?.id);
+  }, [movies, primaryFeaturedMovie, currentRoute, watchlistIds, showAllMovies]);
 
   const handleToggleWatchlist = useCallback(
     async (e: React.MouseEvent, movieId: string) => {
@@ -320,6 +348,7 @@ export default function App() {
   );
 
   const openWalletSheet = async () => {
+    triggerHaptic('light');
     setWalletOpen(true);
     setWalletMessage('');
     try {
@@ -365,27 +394,6 @@ export default function App() {
       setRequestStatus(err?.message || 'Could not submit request');
     }
   };
-
-  const primaryFeaturedMovie = activeHeroMovie || resolveFeaturedMovie(movies);
-  const secondaryMovies = useMemo(
-    () => resolveSecondaryMovies(movies, primaryFeaturedMovie?.id),
-    [movies, primaryFeaturedMovie]
-  );
-
-  // HANDLERS
-  const handleNavigate = useCallback(
-    (sectionId: string) => {
-      if (currentRoute === '/my-orders') {
-        navigateTo('/');
-        setTimeout(() => {
-          document.getElementById(sectionId)?.scrollIntoView({ behavior: 'smooth' });
-        }, 200);
-        return;
-      }
-      document.getElementById(sectionId)?.scrollIntoView({ behavior: 'smooth' });
-    },
-    [currentRoute, navigateTo]
-  );
 
   const handleAddMovie = async (newMovie: Movie) => {
     try {
@@ -497,204 +505,301 @@ export default function App() {
     );
   }
 
-  // ROUTE: /my-orders
-  if (currentRoute === '/my-orders') {
-    return (
-      <div className="min-h-screen bg-[#08070d] text-zinc-100 flex flex-col">
-        <Header
-          hasSecondaryMovies={secondaryMovies.length > 0}
-          onNavigate={handleNavigate}
-          onOpenAdminAccess={handleOpenAdminAccess}
-          onOpenMyOrders={() => navigateTo('/my-orders')}
-          announcementText={announcement}
-          announcementEnabled={announcementEnabled}
-          language={language}
-          onChangeLanguage={handleChangeLanguage}
-        />
+  const displayName =
+    [tgContext.tgUser?.first_name, tgContext.tgUser?.last_name].filter(Boolean).join(' ') ||
+    'Guest Viewer';
+  const displayHandle = tgContext.tgUser?.username
+    ? `@${tgContext.tgUser.username}`
+    : 'Telegram Mini App';
+  const supportBotHandle = (telegramConfig.botUsername || 'Premium_MembershipXBot').replace(/^@/, '');
 
+  return (
+    <div className="min-h-screen bg-[#08070d] text-zinc-100 flex flex-col pb-20 selection:bg-purple-600 selection:text-white">
+      {/* TOP BAR */}
+      <header className="sticky top-0 z-30 bg-[#08070d]/92 backdrop-blur-md border-b border-purple-950/60 px-3.5 py-2.5 flex items-center justify-between gap-2">
+        <button
+          type="button"
+          onClick={() => navigateTo('/')}
+          className="text-xl font-extrabold tracking-tight font-['Outfit'] cursor-pointer"
+        >
+          <span className="text-white">Flix</span>
+          <span className="text-purple-400">Vault</span>
+        </button>
+
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              const next: AppLanguage =
+                language === 'hinglish' ? 'en' : language === 'en' ? 'hi' : 'hinglish';
+              handleChangeLanguage(next);
+            }}
+            className="px-2.5 py-1.5 rounded-full bg-[#150d28] border border-purple-700/50 text-[11px] font-semibold text-purple-100 flex items-center gap-1 cursor-pointer"
+          >
+            <Globe className="w-3.5 h-3.5 text-purple-300" />
+            <span>{language.toUpperCase()}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => navigateTo('/my-orders')}
+            className="px-2.5 py-1.5 rounded-full bg-[#150d28] border border-purple-700/50 text-[11px] font-semibold text-white flex items-center gap-1 cursor-pointer"
+          >
+            <Package className="w-3.5 h-3.5 text-purple-300" />
+            <span>My Orders</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={openProfileSheet}
+            aria-label="Profile"
+            className="w-8 h-8 rounded-full bg-purple-600/35 border border-purple-400/55 flex items-center justify-center text-purple-100 cursor-pointer"
+          >
+            <User className="w-4 h-4" />
+          </button>
+        </div>
+      </header>
+
+      {announcementEnabled && announcement && (
+        <div className="px-3.5 py-1.5 text-[11px] text-purple-200 bg-purple-950/40 border-b border-purple-900/40 truncate">
+          {announcement}
+        </div>
+      )}
+
+      {currentRoute === '/my-orders' ? (
         <main className="flex-1">
           <MyOrdersPage onBack={() => navigateTo('/')} />
         </main>
-
-        <Footer
-          onOpenInfo={setInfoModalContent}
-          onOpenAdminAccess={handleOpenAdminAccess}
-          onOpenMyOrders={() => navigateTo('/my-orders')}
-        />
-
-        <InfoModal
-          content={infoModalContent}
-          onClose={() => setInfoModalContent(null)}
-        />
-      </div>
-    );
-  }
-
-  // ROUTE: / (Home — Telegram Mini App Storefront)
-  return (
-    <div className="min-h-screen bg-[#08070d] text-zinc-100 flex flex-col selection:bg-purple-600 selection:text-white">
-      <Header
-        hasSecondaryMovies={secondaryMovies.length > 0}
-        onNavigate={handleNavigate}
-        onOpenAdminAccess={handleOpenAdminAccess}
-        onOpenMyOrders={() => navigateTo('/my-orders')}
-        announcementText={announcement}
-        announcementEnabled={announcementEnabled}
-        language={language}
-        onChangeLanguage={handleChangeLanguage}
-      />
-
-      {/* Compact Profile / Flix Coin Strip */}
-      <div className="max-w-6xl w-full mx-auto px-3 sm:px-6 pt-3 flex flex-wrap items-center justify-between gap-2 text-xs">
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={openWalletSheet}
-            className="inline-flex items-center gap-1.5 rounded-full border border-purple-400/35 bg-purple-950/60 px-3 py-1 font-semibold text-purple-100 hover:border-purple-400 cursor-pointer"
-          >
-            <span className="grid h-4 w-4 place-items-center rounded-full bg-gradient-to-br from-purple-300 via-violet-500 to-fuchsia-700 text-[10px] font-black text-slate-950">
-              F
-            </span>
-            <span>{flixCoinBalance} FC</span>
-            <span className="text-[10px] text-purple-300/80">1 FC = ₹1</span>
-          </button>
-          <span className="text-zinc-500 hidden sm:inline">
-            Referrals: {referralCount}
-          </span>
-        </div>
-
-        <button
-          type="button"
-          onClick={() => {
-            setRequestStatus('');
-            setRequestOpen(true);
-          }}
-          className="px-3 py-1 rounded-full bg-[#140f24] border border-purple-700/50 text-purple-200 hover:bg-purple-900/40 cursor-pointer"
-        >
-          + Request Movie
-        </button>
-      </div>
-
-      <main className="flex-1 flex flex-col">
-        {/* AUTO-SWIPE FEATURED HERO (2–3 Movies) */}
-        <div
-          onMouseEnter={() => setHeroPaused(true)}
-          onMouseLeave={() => setHeroPaused(false)}
-          onTouchStart={() => setHeroPaused(true)}
-          onTouchEnd={() => setHeroPaused(false)}
-          className="relative"
-        >
-          {primaryFeaturedMovie ? (
-            <FeaturedHero
-              movie={primaryFeaturedMovie}
-              onBuyNow={(movie) => {
-                triggerHaptic('medium');
-                setPurchaseMovie(movie);
-              }}
-              onViewDetails={(movie) => setDetailsMovie(movie)}
-            />
-          ) : (
-            <div className="py-20 text-center text-zinc-400">
-              {storageSource === 'loading' ? (
-                <p>Loading movies...</p>
-              ) : (
-                <p>No movies available right now.</p>
-              )}
-            </div>
-          )}
-
-          {heroMovies.length > 1 && (
-            <div className="max-w-6xl mx-auto px-4 -mt-6 relative z-10 flex items-center justify-center gap-2 pb-2">
-              {heroMovies.map((m, idx) => (
-                <button
-                  key={m.id}
-                  type="button"
-                  onClick={() => setHeroIndex(idx)}
-                  aria-label={`Slide ${idx + 1}`}
-                  className={`h-2 rounded-full transition-all cursor-pointer ${
-                    idx === heroIndex % heroMovies.length
-                      ? 'w-7 bg-purple-400'
-                      : 'w-2 bg-white/35 hover:bg-white/60'
-                  }`}
-                />
-              ))}
-            </div>
-          )}
-        </div>
-
-        {/* WATCHLIST, SEARCH, TRENDING & LANGUAGE FILTER + PREMIUM RELEASES */}
-        {secondaryMovies.length > 0 && (
-          <div id="secondary-collection" className="w-full py-8 sm:py-12 bg-[#08070d]">
-            <div className="max-w-6xl mx-auto px-3 sm:px-6">
-              <div className="mb-5 sm:mb-6 px-1 flex flex-col sm:flex-row sm:items-end justify-between gap-3">
-                <div>
-                  <h2 className="text-xl sm:text-2xl font-bold text-white font-['Outfit']">
-                    {trendingOnly ? '🔥 Trending Best-Sellers' : 'Premium Releases'}
-                  </h2>
-                  <p className="text-xs text-zinc-500 mt-0.5">
-                    {secondaryMovies.length} titles · 480p/720p/1080p All Languages in DM
-                    {tgContext.tgUser?.id ? ` · TG #${tgContext.tgUser.id}` : ''}
-                  </p>
+      ) : (
+        <main className="flex-1 max-w-2xl w-full mx-auto px-3.5 pt-3.5 space-y-4">
+          {/* WELCOME / PROFILE CARD */}
+          <section className="rounded-2xl bg-gradient-to-r from-[#221242] via-[#190e30] to-[#120b22] border border-purple-700/45 p-3.5 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="relative w-12 h-12 rounded-full bg-purple-500/20 border border-purple-400/50 flex items-center justify-center text-purple-200 shrink-0">
+                <User className="w-6 h-6" />
+                <span className="absolute -top-0.5 -right-0.5 w-4 h-4 rounded-full bg-purple-500 border border-[#190e30] flex items-center justify-center">
+                  <Crown className="w-2.5 h-2.5 text-white" />
+                </span>
+              </div>
+              <div className="min-w-0">
+                <span className="text-[10px] text-purple-300/85 block">Welcome back</span>
+                <div className="text-base font-extrabold text-white truncate font-['Outfit']">
+                  {displayName}
                 </div>
+                <div className="text-[11px] text-zinc-400 truncate">
+                  {displayHandle} · <span className="text-purple-300 font-semibold">{flixCoinBalance} FC</span>
+                </div>
+                <span className="inline-flex items-center gap-1 mt-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/15 border border-amber-400/35 text-amber-300">
+                  <Crown className="w-2.5 h-2.5" />
+                  <span>VIP Member</span>
+                </span>
+              </div>
+            </div>
 
-                <div className="flex flex-wrap items-center gap-2">
-                  <input
-                    type="text"
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Search title..."
-                    className="px-3 py-1.5 rounded-lg text-xs bg-[#120e1f] border border-purple-900/60 text-white placeholder:text-zinc-500 focus:outline-none focus:border-purple-500"
-                  />
+            <button
+              type="button"
+              onClick={openWalletSheet}
+              className="px-3 py-2 rounded-full bg-[#241446] hover:bg-purple-700/50 border border-purple-400/50 text-xs font-semibold text-white flex items-center gap-1 shrink-0 cursor-pointer"
+            >
+              <User className="w-3.5 h-3.5" />
+              <span>View Profile</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          </section>
+
+          {/* 3 QUICK ACTION PILLS */}
+          <section className="grid grid-cols-3 gap-2">
+            <button
+              type="button"
+              onClick={() => navigateTo('/library')}
+              className="py-2.5 px-2 rounded-xl bg-[#140d24] border border-purple-800/45 text-xs font-semibold text-white flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <Play className="w-3.5 h-3.5 text-purple-400 fill-purple-400" />
+              <span>My Library</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => navigateTo('/my-orders')}
+              className="py-2.5 px-2 rounded-xl bg-[#140d24] border border-purple-800/45 text-xs font-semibold text-white flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <Package className="w-3.5 h-3.5 text-fuchsia-400" />
+              <span>My Orders</span>
+            </button>
+            <a
+              href={`https://t.me/${supportBotHandle}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="py-2.5 px-2 rounded-xl bg-[#0b241c] border border-emerald-600/40 text-xs font-semibold text-emerald-300 flex items-center justify-center gap-1.5"
+            >
+              <Headphones className="w-3.5 h-3.5" />
+              <span>Support</span>
+            </a>
+          </section>
+
+          {/* AUTO-SWIPE HERO BANNER (2–3 Movies) */}
+          {primaryFeaturedMovie && (
+            <section
+              onMouseEnter={() => setHeroPaused(true)}
+              onMouseLeave={() => setHeroPaused(false)}
+              onTouchStart={() => setHeroPaused(true)}
+              onTouchEnd={() => setHeroPaused(false)}
+              className="relative rounded-2xl overflow-hidden border border-purple-700/45 aspect-[16/10] bg-black"
+            >
+              <MoviePosterArt
+                movie={primaryFeaturedMovie}
+                variant="backdrop"
+                className="w-full h-full object-cover"
+              />
+              <div className="absolute inset-0 bg-gradient-to-t from-black via-black/45 to-transparent" />
+              <div className="absolute bottom-3.5 left-3.5 right-3.5 space-y-2">
+                <h1 className="text-2xl font-black tracking-wide text-white font-['Outfit'] line-clamp-1">
+                  {primaryFeaturedMovie.title}
+                </h1>
+                <div className="text-xs text-zinc-300">
+                  {primaryFeaturedMovie.year} • {primaryFeaturedMovie.genres?.[0] || 'Action'} •{' '}
+                  {primaryFeaturedMovie.resolution}
+                </div>
+                <div className="flex items-center gap-3">
+                  <span className="text-2xl font-extrabold text-white">
+                    {primaryFeaturedMovie.priceSample}
+                  </span>
                   <button
                     type="button"
-                    onClick={() => setTrendingOnly((prev) => !prev)}
-                    className={`px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                      trendingOnly
-                        ? 'bg-amber-500 text-slate-950 font-bold'
-                        : 'bg-[#120e1f] text-zinc-300 border border-purple-950/70 hover:text-white'
-                    }`}
+                    onClick={() => {
+                      triggerHaptic('medium');
+                      setPurchaseMovie(primaryFeaturedMovie);
+                    }}
+                    className="px-4 py-2 rounded-xl bg-gradient-to-r from-purple-600 to-fuchsia-600 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-lg shadow-purple-950/60"
                   >
-                    🔥 Trending
+                    <Play className="w-3.5 h-3.5 fill-white" />
+                    <span>Get Movie</span>
                   </button>
-                  {(['all', 'Hindi', 'English', 'Tamil', 'Telugu'] as const).map((lang) => (
-                    <button
-                      key={lang}
-                      type="button"
-                      onClick={() => {
-                        triggerHaptic('light');
-                        setSelectedLanguageFilter(lang);
-                      }}
-                      className={`px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                        selectedLanguageFilter === lang
-                          ? 'bg-purple-600 text-white'
-                          : 'bg-[#120e1f] text-zinc-400 border border-purple-950/70 hover:text-white'
-                      }`}
-                    >
-                      {lang === 'all' ? 'All Lang' : lang}
-                    </button>
-                  ))}
                 </div>
-              </div>
 
-              {/* Grid: 2 mobile, 3 tablet, 4 desktop, 5 XL — LANDSCAPE posters */}
-              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3 sm:gap-4">
+                {heroMovies.length > 1 && (
+                  <div className="flex items-center justify-center gap-1.5 pt-1">
+                    {heroMovies.map((m, idx) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => setHeroIndex(idx)}
+                        aria-label={`Slide ${idx + 1}`}
+                        className={`h-1.5 rounded-full transition-all cursor-pointer ${
+                          idx === heroIndex % heroMovies.length
+                            ? 'w-5 bg-purple-400'
+                            : 'w-1.5 bg-white/35 hover:bg-white/60'
+                        }`}
+                      />
+                    ))}
+                  </div>
+                )}
+              </div>
+            </section>
+          )}
+
+          {/* BROWSE MOVIES + SEARCH + LANGUAGE CHIPS */}
+          <section id="secondary-collection" className="space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-lg font-extrabold text-white flex items-center gap-2 font-['Outfit']">
+                <span className="w-1 h-5 rounded-full bg-purple-500" />
+                <span>
+                  {currentRoute === '/library'
+                    ? 'My Library'
+                    : trendingOnly
+                    ? '🔥 Trending Now'
+                    : 'Browse Movies'}
+                </span>
+              </h2>
+              <div className="flex items-center gap-3 text-xs">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRequestStatus('');
+                    setRequestOpen(true);
+                  }}
+                  className="text-purple-300 hover:text-white cursor-pointer"
+                >
+                  + Request
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowAllMovies((v) => !v)}
+                  className="text-purple-300 font-semibold flex items-center gap-0.5 cursor-pointer"
+                >
+                  <span>{showAllMovies ? 'Less' : 'See All'}</span>
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+
+            <div className="relative">
+              <Search className="w-4 h-4 text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search movies..."
+                className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-[#120c21] border border-purple-900/60 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-purple-500"
+              />
+            </div>
+
+            <div className="flex items-center gap-2 overflow-x-auto pb-1">
+              <button
+                type="button"
+                onClick={() => setTrendingOnly((prev) => !prev)}
+                className={`px-3 py-1.5 rounded-full text-xs font-semibold shrink-0 cursor-pointer ${
+                  trendingOnly
+                    ? 'bg-amber-500 text-slate-950 font-bold'
+                    : 'bg-[#140d24] text-zinc-300 border border-purple-900/50'
+                }`}
+              >
+                🔥 Trending
+              </button>
+              {(['all', 'Hindi', 'English', 'Tamil', 'Telugu'] as const).map((lang) => (
+                <button
+                  key={lang}
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic('light');
+                    setSelectedLanguageFilter(lang);
+                  }}
+                  className={`px-3.5 py-1.5 rounded-full text-xs font-semibold shrink-0 cursor-pointer ${
+                    selectedLanguageFilter === lang
+                      ? 'bg-purple-600 text-white'
+                      : 'bg-[#140d24] text-zinc-300 border border-purple-900/50'
+                  }`}
+                >
+                  {lang === 'all' ? 'All' : lang}
+                </button>
+              ))}
+            </div>
+
+            {storageSource === 'loading' ? (
+              <div className="py-10 text-center text-xs text-zinc-400">Loading movies...</div>
+            ) : secondaryMovies.length === 0 ? (
+              <div className="py-10 text-center text-xs text-zinc-400">
+                {currentRoute === '/library'
+                  ? 'Your library is empty. Save movies with + List!'
+                  : 'No movies found.'}
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 gap-3">
                 {secondaryMovies.map((movie: any, idx: number) => {
                   const isSaved = watchlistIds.includes(movie.id);
-                  const isTopSeller = (movie.salesCount7d || 0) > 0 || (trendingOnly && idx < 3);
+                  const isTopSeller = (movie.salesCount7d || 0) > 0 || (trendingOnly && idx < 2);
                   return (
                     <button
                       key={movie.id}
+                      type="button"
                       onClick={() => setDetailsMovie(movie)}
-                      className="group relative rounded-xl overflow-hidden bg-[#0c0915] border border-purple-950/60 hover:border-purple-600/70 transition-all duration-300 hover:shadow-lg hover:shadow-purple-950/50 text-left cursor-pointer flex flex-col"
+                      className="rounded-2xl overflow-hidden bg-[#120b20] border border-purple-900/55 hover:border-purple-500/70 transition-all text-left cursor-pointer flex flex-col"
                     >
-                      <div className="relative w-full aspect-video overflow-hidden bg-black">
+                      <div className="relative aspect-video w-full bg-black overflow-hidden">
                         <MoviePosterArt
                           movie={movie}
                           variant="backdrop"
-                          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                          className="w-full h-full object-cover"
                         />
-
-                        <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/20 to-transparent opacity-90 pointer-events-none" />
 
                         <span
                           role="button"
@@ -705,66 +810,68 @@ export default function App() {
                               handleToggleWatchlist(e as any, movie.id);
                             }
                           }}
-                          title={isSaved ? 'Remove from Watchlist' : 'Save to Watchlist'}
                           className={`absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded text-[9px] font-mono border backdrop-blur-sm ${
                             isSaved
                               ? 'bg-purple-600/90 border-purple-300/60 text-white'
-                              : 'bg-black/70 border-zinc-700/80 text-zinc-300'
+                              : 'bg-black/70 border-white/15 text-zinc-200'
                           }`}
                         >
                           {isSaved ? '★ Saved' : '+ List'}
                         </span>
 
-                        <div className="absolute top-1.5 right-1.5 sm:top-2 sm:right-2 flex items-center gap-1">
+                        <div className="absolute top-1.5 right-1.5 flex items-center gap-1">
                           {isTopSeller && (
-                            <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-500/90 text-slate-950">
+                            <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-500 text-slate-950">
                               🔥 Top
                             </span>
                           )}
-                          <span className="px-1.5 py-0.5 rounded text-[9px] font-mono bg-black/70 backdrop-blur-sm border border-purple-500/30 text-purple-200">
+                          <span className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-black/75 text-zinc-100 border border-white/10">
                             {movie.resolution}
-                          </span>
-                        </div>
-
-                        <div className="absolute bottom-1.5 left-1.5 right-1.5 sm:bottom-2 sm:left-2 sm:right-2 flex items-center justify-between">
-                          <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-purple-600 text-white shadow-md">
-                            {movie.priceSample}
-                          </span>
-                          <span className="px-1 py-0.5 rounded text-[9px] font-mono bg-black/60 text-zinc-300 border border-zinc-700">
-                            {movie.rating}
                           </span>
                         </div>
                       </div>
 
-                      <div className="p-2 sm:p-2.5 bg-[#0c0915]">
-                        <h3 className="text-[11px] sm:text-xs font-bold text-white truncate leading-tight font-['Outfit'] group-hover:text-purple-300 transition-colors">
-                          {movie.title}
-                        </h3>
+                      <div className="p-2.5 flex items-end justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-sm font-bold text-white truncate">{movie.title}</div>
+                          <div className="text-[11px] text-purple-300 truncate">
+                            {movie.languages?.[0] || 'Hindi'}
+                          </div>
+                        </div>
+                        <span className="px-2.5 py-1 rounded-lg bg-purple-600 text-white text-xs font-bold shrink-0">
+                          {movie.priceSample}
+                        </span>
                       </div>
                     </button>
                   );
                 })}
               </div>
-            </div>
-          </div>
-        )}
-      </main>
+            )}
+          </section>
+        </main>
+      )}
 
       {/* Flix Coin Wallet & Referral Sheet */}
       {walletOpen && (
         <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-3">
           <div className="w-full max-w-md rounded-2xl bg-[#110c21] border border-purple-700/50 p-5 space-y-4">
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold text-white">Flix Coin Wallet (1 FC = ₹1)</h3>
+              <div className="flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-purple-400" />
+                <h3 className="text-base font-bold text-white">Flix Coin Wallet (1 FC = ₹1)</h3>
+              </div>
               <button
                 type="button"
                 onClick={() => setWalletOpen(false)}
-                className="text-zinc-400 hover:text-white text-sm cursor-pointer"
+                className="text-zinc-400 hover:text-white cursor-pointer"
               >
-                ✕
+                <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="text-2xl font-black text-purple-300">{flixCoinBalance} FC</div>
+            <div className="flex items-baseline justify-between">
+              <div className="text-2xl font-black text-purple-300">{flixCoinBalance} FC</div>
+              <span className="text-[11px] text-zinc-400">Referrals: {referralCount}</span>
+            </div>
 
             <div className="grid grid-cols-4 gap-2">
               {([50, 100, 200, 500] as const).map((amt) => (
@@ -797,7 +904,10 @@ export default function App() {
 
             <div className="max-h-36 overflow-y-auto space-y-1.5 text-xs">
               {walletLedger.map((e, i) => (
-                <div key={e._id || i} className="flex justify-between text-zinc-300 border-b border-white/5 pb-1">
+                <div
+                  key={e._id || i}
+                  className="flex justify-between text-zinc-300 border-b border-white/5 pb-1"
+                >
                   <span>{e.note || e.type}</span>
                   <span className={e.amount >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
                     {e.amount >= 0 ? `+${e.amount}` : e.amount} FC
@@ -821,9 +931,9 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setRequestOpen(false)}
-                className="text-zinc-400 hover:text-white text-sm cursor-pointer"
+                className="text-zinc-400 hover:text-white cursor-pointer"
               >
-                ✕
+                <X className="w-4 h-4" />
               </button>
             </div>
             <input
@@ -851,6 +961,48 @@ export default function App() {
           </form>
         </div>
       )}
+
+      {/* STICKY BOTTOM NAVIGATION */}
+      <nav className="fixed bottom-0 inset-x-0 z-30 bg-[#0b0714]/95 backdrop-blur-md border-t border-purple-950/70 grid grid-cols-4 py-2 text-[11px]">
+        <button
+          type="button"
+          onClick={() => navigateTo('/')}
+          className={`flex flex-col items-center gap-0.5 cursor-pointer ${
+            currentRoute === '/' ? 'text-purple-400 font-semibold' : 'text-zinc-400'
+          }`}
+        >
+          <Home className="w-4 h-4" />
+          <span>Home</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => navigateTo('/library')}
+          className={`flex flex-col items-center gap-0.5 cursor-pointer ${
+            currentRoute === '/library' ? 'text-purple-400 font-semibold' : 'text-zinc-400'
+          }`}
+        >
+          <LayoutGrid className="w-4 h-4" />
+          <span>Library</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => navigateTo('/my-orders')}
+          className={`flex flex-col items-center gap-0.5 cursor-pointer ${
+            currentRoute === '/my-orders' ? 'text-purple-400 font-semibold' : 'text-zinc-400'
+          }`}
+        >
+          <Package className="w-4 h-4" />
+          <span>Orders</span>
+        </button>
+        <button
+          type="button"
+          onClick={openWalletSheet}
+          className="flex flex-col items-center gap-0.5 text-zinc-400 hover:text-purple-300 cursor-pointer"
+        >
+          <User className="w-4 h-4" />
+          <span>Profile</span>
+        </button>
+      </nav>
 
       <Footer
         onOpenInfo={setInfoModalContent}
