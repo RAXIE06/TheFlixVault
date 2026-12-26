@@ -31,6 +31,7 @@ import {
   Eye,
   EyeOff,
   MessageSquarePlus,
+  Upload,
 } from 'lucide-react';
 import {
   Movie,
@@ -47,7 +48,7 @@ import { MobilePreviewModal } from './MobilePreviewModal';
 import { TelegramConfigSection } from './TelegramConfigSection';
 import { GmailVerificationSection } from './GmailVerificationSection';
 import { AdminAnalyticsTab } from './AdminAnalyticsTab';
-import { api, GroupedMovieRequest } from '../../services/api';
+import { api, GroupedMovieRequest, BulkImportMovieItem } from '../../services/api';
 
 interface AdminDashboardProps {
   movies: Movie[];
@@ -69,6 +70,91 @@ const DEFAULT_QR_DRAFTS: UpiQrOption[] = [
   { id: 'fampay', label: 'FamPay QR', upiVpa: '', payeeName: 'FlixVault Cinema', qrImageUrl: '', enabled: true },
 ];
 
+const SAMPLE_BULK_JSON = `[
+  {
+    "id": "mv-demo-1",
+    "title": "Demo Movie Pack",
+    "mediaType": "movie",
+    "year": 2025,
+    "priceNumeric": 19,
+    "languages": ["Hindi", "English"],
+    "resolution": "1080p",
+    "isEnabled": false,
+    "bundleFiles": [
+      { "quality": "480p", "language": "Hindi", "telegramChatId": "-1001234567890", "telegramMessageId": 101 },
+      { "quality": "1080p", "language": "Hindi + English", "telegramChatId": "-1001234567890", "telegramMessageId": 102 }
+    ]
+  },
+  {
+    "id": "sr-demo-1",
+    "title": "Demo Web Series S01",
+    "mediaType": "series",
+    "year": 2025,
+    "priceNumeric": 29,
+    "languages": ["Hindi"],
+    "resolution": "720p",
+    "isEnabled": false,
+    "bundleFiles": [
+      { "quality": "Ep 01 - 720p", "language": "Hindi", "telegramChatId": "-1001234567890", "telegramMessageId": 201 },
+      { "quality": "Ep 02 - 720p", "language": "Hindi", "telegramChatId": "-1001234567890", "telegramMessageId": 202 }
+    ]
+  }
+]`;
+
+function parseBulkInput(raw: string): BulkImportMovieItem[] {
+  const trimmed = raw.trim();
+  if (!trimmed) return [];
+
+  if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
+    const parsed = JSON.parse(trimmed);
+    return Array.isArray(parsed) ? parsed : Array.isArray(parsed?.items) ? parsed.items : [];
+  }
+
+  // CSV format: title,year,price,languages,chatId,messageId,quality,mediaType
+  const lines = trimmed
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length === 0) return [];
+
+  const firstLower = lines[0].toLowerCase();
+  const dataLines = firstLower.startsWith('title,') ? lines.slice(1) : lines;
+
+  return dataLines.map((line, idx) => {
+    const parts = line.split(',').map((p) => p.trim());
+    const [title, yearStr, priceStr, langsStr, chatId, msgIdStr, quality, mediaType] = parts;
+    const priceNum = Number(priceStr) || 19;
+    const msgId = Number(msgIdStr);
+    const langs = (langsStr || 'Hindi')
+      .split('|')
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    return {
+      id: `bulk-${Date.now().toString(36)}-${idx + 1}`,
+      title,
+      mediaType: mediaType === 'series' ? 'series' : 'movie',
+      year: Number(yearStr) || new Date().getFullYear(),
+      priceNumeric: priceNum,
+      priceSample: `₹${priceNum}`,
+      languages: langs.length > 0 ? langs : ['Hindi'],
+      resolution: quality || '1080p',
+      isEnabled: false,
+      bundleFiles:
+        chatId && msgId
+          ? [
+              {
+                quality: quality || '1080p',
+                language: langs.join(' + ') || 'Hindi',
+                telegramChatId: chatId,
+                telegramMessageId: msgId,
+              },
+            ]
+          : [],
+    };
+  });
+}
+
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   movies,
   onAddMovie,
@@ -89,6 +175,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const [editModalOpen, setEditModalOpen] = useState(false);
   const [editingMovie, setEditingMovie] = useState<Movie | null>(null);
+  const [bulkModalOpen, setBulkModalOpen] = useState(false);
+  const [bulkText, setBulkText] = useState(SAMPLE_BULK_JSON);
+  const [bulkImporting, setBulkImporting] = useState(false);
+  const [bulkResultMsg, setBulkResultMsg] = useState<string | null>(null);
+
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
   const [movieToDelete, setMovieToDelete] = useState<Movie | null>(null);
   const [previewModalOpen, setPreviewModalOpen] = useState(false);
@@ -373,6 +464,35 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   };
 
+  const handleBulkImportSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (bulkImporting) return;
+    setBulkResultMsg(null);
+    setBulkImporting(true);
+    try {
+      const items = parseBulkInput(bulkText);
+      if (items.length === 0) {
+        setBulkResultMsg('No valid rows found. Paste JSON array or CSV lines.');
+        return;
+      }
+      const res = await api.bulkImportMovies(items);
+      const warnText =
+        res.warnings && res.warnings.length > 0
+          ? ` Warnings: ${res.warnings.slice(0, 3).join('; ')}`
+          : '';
+      setBulkResultMsg(
+        `Imported: ${res.created} created, ${res.updated} updated, ${res.failed} failed.${warnText}`
+      );
+      setNotification(
+        `✅ Bulk import complete (${res.created} new, ${res.updated} updated). Refresh storefront to sync list.`
+      );
+    } catch (err: any) {
+      setBulkResultMsg(`Error: ${err?.message || 'Bulk import failed'}`);
+    } finally {
+      setBulkImporting(false);
+    }
+  };
+
   const handleOpenAdd = () => {
     setEditingMovie(null);
     setEditModalOpen(true);
@@ -473,7 +593,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         <div className="flex-1">
           <strong className="font-semibold text-amber-300">Bot DM All-in-One Pack Mode: </strong>
           <span>
-            Flix Coin wallet (1 FC = ₹1), Slice &amp; FamPay dual QR, movie request queue, and one-time UTR verification.
+            Flix Coin wallet (1 FC = ₹1), Slice &amp; FamPay dual QR, bulk movie/series import, and one-time UTR verification.
           </span>
         </div>
       </div>
@@ -562,13 +682,25 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </div>
 
           {activeTab === 'movies' && (
-            <button
-              onClick={handleOpenAdd}
-              className="px-4 py-2 rounded-xl bg-gradient-to-r from-purple-600 to-violet-700 hover:from-purple-500 hover:to-violet-600 text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-md shadow-purple-950 cursor-pointer self-start sm:self-auto"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Add Movie</span>
-            </button>
+            <div className="flex items-center gap-2 self-start sm:self-auto">
+              <button
+                onClick={() => {
+                  setBulkResultMsg(null);
+                  setBulkModalOpen(true);
+                }}
+                className="px-3.5 py-2 rounded-xl bg-[#160f29] hover:bg-purple-950/80 border border-purple-700/60 text-purple-200 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Upload className="w-4 h-4" />
+                <span>Bulk Import</span>
+              </button>
+              <button
+                onClick={handleOpenAdd}
+                className="px-4 py-2 rounded-xl bg-gradient-to-r from-purple-600 to-violet-700 hover:from-purple-500 hover:to-violet-600 text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-md shadow-purple-950 cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Add Movie</span>
+              </button>
+            </div>
           )}
         </div>
 
@@ -576,7 +708,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
         {activeTab === 'requests' && (
           <div className="space-y-6">
-            {/* Quick Feedback Summary */}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
               <div className="p-4 rounded-2xl bg-[#0e0a19] border border-purple-950/60">
                 <span className="text-[10px] font-mono uppercase text-zinc-400 block">Avg Print Rating</span>
@@ -598,7 +729,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </div>
             </div>
 
-            {/* Grouped Movie Request Queue (KGF ×10) */}
             <div className="p-5 sm:p-6 rounded-2xl bg-[#0e0a19] border border-purple-950/60 space-y-4">
               <div className="flex items-center justify-between">
                 <div>
@@ -661,7 +791,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         {activeTab === 'movies' && (
           <div className="space-y-4">
             <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between text-xs text-zinc-400 gap-2">
-              <p>Configure all-in-one movie packs, private FLX codes, and Telegram DM bundle mappings.</p>
+              <p>Configure all-in-one movie/series packs, private FLX codes, and Telegram DM bundle mappings.</p>
               <span className="font-mono text-purple-300 shrink-0">
                 {activeEnabledCount} of {movies.length} published
               </span>
@@ -1344,6 +1474,65 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
         {activeTab === 'gmail' && <GmailVerificationSection />}
       </main>
+
+      {/* Bulk Import Modal (JSON / CSV) */}
+      {bulkModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-3">
+          <form
+            onSubmit={handleBulkImportSubmit}
+            className="w-full max-w-2xl rounded-2xl bg-[#110c21] border border-purple-700/60 p-5 space-y-3 max-h-[90vh] overflow-y-auto"
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-bold text-white font-['Outfit']">
+                  Bulk Import Movies &amp; Web Series
+                </h3>
+                <p className="text-[11px] text-zinc-400">
+                  JSON array paste karo ya CSV format: <code>title,year,price,languages,chatId,messageId,quality,mediaType</code>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBulkModalOpen(false)}
+                className="text-zinc-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <textarea
+              value={bulkText}
+              onChange={(e) => setBulkText(e.target.value)}
+              rows={12}
+              className="w-full p-3 rounded-xl bg-[#090613] border border-purple-900/70 text-xs text-purple-100 font-mono focus:outline-none focus:border-purple-400"
+            />
+
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => setBulkText(SAMPLE_BULK_JSON)}
+                className="px-3 py-1.5 rounded-lg bg-purple-950/70 border border-purple-800/50 text-purple-200 text-xs cursor-pointer"
+              >
+                Load Sample JSON
+              </button>
+
+              <button
+                type="submit"
+                disabled={bulkImporting}
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
+              >
+                {bulkImporting ? 'Importing...' : 'Import as Drafts'}
+              </button>
+            </div>
+
+            {bulkResultMsg && (
+              <div className="p-3 rounded-xl bg-purple-950/50 border border-purple-700/50 text-xs text-purple-100">
+                {bulkResultMsg}
+              </div>
+            )}
+          </form>
+        </div>
+      )}
 
       <MovieEditModal
         isOpen={editModalOpen}
