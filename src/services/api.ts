@@ -172,6 +172,18 @@ export interface GroupedMovieRequest {
   telegramUserIds?: string[];
 }
 
+export interface BulkImportMovieItem extends Partial<Movie> {
+  mediaType?: 'movie' | 'series';
+}
+
+export interface BulkImportResult {
+  success: boolean;
+  created: number;
+  updated: number;
+  failed: number;
+  warnings: string[];
+}
+
 export const api = {
   // ========== TELEGRAM MINI APP CONTEXT ==========
   setTelegramInitData,
@@ -419,10 +431,18 @@ export const api = {
     return parseResponse(res, 'Failed to retry database connection');
   },
 
-  // ========== ADMIN MOVIES ==========
+  // ========== ADMIN MOVIES & BULK IMPORT ==========
   async getAdminMovies(): Promise<{ movies: Movie[]; storage: string }> {
     const res = await fetchWithAuth('/api/admin/movies');
     return parseResponse(res, 'Failed to fetch admin movies');
+  },
+
+  async bulkImportMovies(items: BulkImportMovieItem[]): Promise<BulkImportResult> {
+    const res = await fetchWithAuth('/api/admin/movies/bulk-import', {
+      method: 'POST',
+      body: JSON.stringify({ items }),
+    });
+    return parseResponse<BulkImportResult>(res, 'Failed to bulk import movies');
   },
 
   async createMovie(movie: Partial<Movie>): Promise<Movie> {
