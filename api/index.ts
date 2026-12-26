@@ -220,7 +220,7 @@ const UserProfileSchema = new mongoose.Schema(
     telegramUserId: { type: String, required: true, unique: true, index: true },
     telegramUsername: { type: String, default: '' },
     watchlist: { type: [String], default: [] },
-    creditBalance: { type: Number, default: 0 }, // 1 Flix Coin (FC) = ₹1
+    creditBalance: { type: Number, default: 0 },
     referralCode: { type: String, default: '' },
     referredBy: { type: String, default: '' },
     referralRewarded: { type: Boolean, default: false },
@@ -561,7 +561,7 @@ async function computeUtrFlagForOrder(order: any) {
 }
 
 // ============================================================
-// TELEGRAM BOT DM ALL-IN-ONE PACK DELIVERY
+// TELEGRAM BOT API & ONE-TIME INVITE LINK GENERATOR
 // ============================================================
 async function callTelegramBotApi(method: string, payload: Record<string, any>) {
   const botToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
@@ -583,13 +583,47 @@ async function callTelegramBotApi(method: string, payload: Record<string, any>) 
   return data.result;
 }
 
+async function generateTelegramInviteLink(
+  channelId: string,
+  orderId: string
+): Promise<string | null> {
+  try {
+    const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN;
+    if (!BOT_TOKEN || !channelId) return null;
+
+    let chatId = channelId.trim();
+    if (!chatId.startsWith('@') && !chatId.startsWith('-')) {
+      chatId = '@' + chatId;
+    }
+
+    const response = await fetch(
+      `https://api.telegram.org/bot${BOT_TOKEN}/createChatInviteLink`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          chat_id: chatId,
+          member_limit: 1,
+          name: `Order ${orderId}`,
+        }),
+      }
+    );
+
+    const data: any = await response.json();
+    if (!data.ok) return null;
+    return data.result.invite_link;
+  } catch {
+    return null;
+  }
+}
+
 async function deliverPackToTelegramDm(
   order: any,
   opts: { isRedelivery?: boolean } = {}
 ): Promise<{ deliveryStatus: string; claimDeepLink: string; error?: string }> {
   await connectDB();
 
-  const claimToken = order.claimToken || `claim_${order.orderId}_${crypto.randomBytes(2).toString('hex')}`;
+  const claimToken = order.claimToken || `claim_${order.orderId}`;
   const claimDeepLink = `https://t.me/${BOT_HANDLE}?start=${encodeURIComponent(claimToken)}`;
 
   if (opts.isRedelivery && order.lastRedeliveryAt) {
@@ -639,24 +673,58 @@ async function deliverPackToTelegramDm(
     });
 
     let sentCount = 0;
+    let lastSendErr = '';
+
     for (const item of bundleFiles) {
       const caption = `${order.movieTitle} — ${item.quality || 'HD'} (${item.language || 'Multi'})`;
-      if (item.telegramFileId) {
-        await callTelegramBotApi('sendDocument', {
+      try {
+        if (item.telegramFileId) {
+          await callTelegramBotApi('sendDocument', {
+            chat_id: tgUserId,
+            document: item.telegramFileId,
+            caption,
+            protect_content: protectContent,
+          });
+          sentCount++;
+        } else if (item.telegramChatId && item.telegramMessageId) {
+          await callTelegramBotApi('copyMessage', {
+            chat_id: tgUserId,
+            from_chat_id: item.telegramChatId,
+            message_id: Number(item.telegramMessageId),
+            protect_content: protectContent,
+          });
+          sentCount++;
+        }
+      } catch (itemErr: any) {
+        lastSendErr = String(itemErr?.message || 'File send failed');
+      }
+    }
+
+    if (sentCount === 0 && movie?.telegramChannelId) {
+      const inviteLink = await generateTelegramInviteLink(movie.telegramChannelId, order.orderId);
+      if (inviteLink) {
+        await callTelegramBotApi('sendMessage', {
           chat_id: tgUserId,
-          document: item.telegramFileId,
-          caption,
-          protect_content: protectContent,
+          text: `🎟️ One-time access link for *${order.movieTitle}*:\n${inviteLink}`,
+          parse_mode: 'Markdown',
         });
-        sentCount++;
-      } else if (item.telegramChatId && item.telegramMessageId) {
-        await callTelegramBotApi('copyMessage', {
-          chat_id: tgUserId,
-          from_chat_id: item.telegramChatId,
-          message_id: Number(item.telegramMessageId),
-          protect_content: protectContent,
-        });
-        sentCount++;
+        await OrderModel.updateOne(
+          { orderId: order.orderId },
+          {
+            $set: {
+              telegramInviteLink: inviteLink,
+              telegramInviteGeneratedAt: new Date(),
+              deliveryStatus: 'delivered',
+              deliveredAt: new Date(),
+              claimToken,
+              claimDeepLink,
+              deliveryError: lastSendErr || '',
+              ...(opts.isRedelivery ? { lastRedeliveryAt: new Date() } : {}),
+            },
+            ...(opts.isRedelivery ? { $inc: { redeliveryCount: 1 } } : {}),
+          }
+        );
+        return { deliveryStatus: 'delivered', claimDeepLink };
       }
     }
 
@@ -668,13 +736,17 @@ async function deliverPackToTelegramDm(
             deliveryStatus: 'pending_claim',
             claimToken,
             claimDeepLink,
-            deliveryError: 'No bundle files mapped yet; claim via bot.',
+            deliveryError: lastSendErr || 'No bundleFiles or telegramChannelId configured on movie.',
             ...(opts.isRedelivery ? { lastRedeliveryAt: new Date() } : {}),
           },
           ...(opts.isRedelivery ? { $inc: { redeliveryCount: 1 } } : {}),
         }
       );
-      return { deliveryStatus: 'pending_claim', claimDeepLink };
+      return {
+        deliveryStatus: 'pending_claim',
+        claimDeepLink,
+        error: lastSendErr || 'No bundle files configured on this movie.',
+      };
     }
 
     await OrderModel.updateOne(
@@ -755,43 +827,6 @@ function requireAdmin(req: any, res: any, next: any) {
     req.cookies?.[SESSION_COOKIE] || req.headers.authorization?.replace(/^Bearer\s+/i, '');
   if (!verifyToken(token)) return res.status(401).json({ error: 'Unauthorized' });
   next();
-}
-
-// ============================================================
-// TELEGRAM ONE-TIME INVITE LINK GENERATOR (Backup)
-// ============================================================
-async function generateTelegramInviteLink(
-  channelId: string,
-  orderId: string
-): Promise<string | null> {
-  try {
-    const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN;
-    if (!BOT_TOKEN || !channelId) return null;
-
-    let chatId = channelId.trim();
-    if (!chatId.startsWith('@') && !chatId.startsWith('-')) {
-      chatId = '@' + chatId;
-    }
-
-    const response = await fetch(
-      `https://api.telegram.org/bot${BOT_TOKEN}/createChatInviteLink`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          chat_id: chatId,
-          member_limit: 1,
-          name: `Order ${orderId}`,
-        }),
-      }
-    );
-
-    const data: any = await response.json();
-    if (!data.ok) return null;
-    return data.result.invite_link;
-  } catch {
-    return null;
-  }
 }
 
 // ============================================================
@@ -1085,7 +1120,6 @@ async function testGmailImapConnection() {
   };
 }
 
-// Manual-UTR verification + automatic Telegram Bot DM pack delivery
 async function verifySingleOrderByUtr(order: any, utr: string) {
   await connectDB();
 
@@ -1230,7 +1264,7 @@ async function verifySingleOrderByUtr(order: any, utr: string) {
   }
 
   const now = new Date();
-  const claimToken = order.claimToken || `claim_${order.orderId}_${crypto.randomBytes(2).toString('hex')}`;
+  const claimToken = order.claimToken || `claim_${order.orderId}`;
   const claimDeepLink = `https://t.me/${BOT_HANDLE}?start=${encodeURIComponent(claimToken)}`;
 
   order.status = 'verified';
@@ -1383,8 +1417,12 @@ app.post('/api/telegram/webhook', async (req, res) => {
       const payload = text.replace(/^\/start\s*/i, '').trim();
       if (payload.startsWith('claim_')) {
         await connectDB();
+        const candidateOrderId = payload.replace(/^claim_/i, '').split('_')[0];
         const order = await OrderModel.findOne({
-          $or: [{ claimToken: payload }, { claimToken: new RegExp(`^${payload}`) }],
+          $or: [
+            { claimToken: payload },
+            ...(candidateOrderId ? [{ orderId: candidateOrderId }] : []),
+          ],
         });
 
         if (!order || order.status !== 'verified') {
@@ -1397,7 +1435,17 @@ app.post('/api/telegram/webhook', async (req, res) => {
 
         order.telegramUserId = chatId;
         await order.save();
-        await deliverPackToTelegramDm(order);
+        const delivery = await deliverPackToTelegramDm(order);
+        if (delivery.deliveryStatus !== 'delivered') {
+          await callTelegramBotApi('sendMessage', {
+            chat_id: chatId,
+            text:
+              `⚠️ Order \`${order.orderId}\` verified hai, lekin pack files abhi DM mein attach nahi ho paye.\n` +
+              `Reason: ${delivery.error || 'Movie bundleFiles missing'}\n` +
+              `Support: @${SUPPORT_BOT_HANDLE}`,
+            parse_mode: 'Markdown',
+          });
+        }
         return res.json({ ok: true });
       }
 
@@ -1760,7 +1808,6 @@ app.post('/api/orders/create', async (req, res) => {
       .slice(2, 6)
       .toUpperCase()}`;
 
-    // Instant Flix Coin (1 FC = ₹1) wallet checkout
     if (useWallet && telegramUserId) {
       const debit = await debitFlixCoinsAtomic(
         telegramUserId,
@@ -1772,7 +1819,7 @@ app.post('/api/orders/create', async (req, res) => {
         return res.status(400).json({ error: debit.error || 'Insufficient Flix Coins' });
       }
 
-      const claimToken = `claim_${orderId}_${crypto.randomBytes(2).toString('hex')}`;
+      const claimToken = `claim_${orderId}`;
       const claimDeepLink = `https://t.me/${BOT_HANDLE}?start=${encodeURIComponent(claimToken)}`;
       const walletOrder = await OrderModel.create({
         orderId,
@@ -1815,7 +1862,7 @@ app.post('/api/orders/create', async (req, res) => {
         payeeName: settings?.upiConfig?.payeeName || 'FlixVault Cinema',
       };
 
-    const claimToken = `claim_${orderId}_${crypto.randomBytes(2).toString('hex')}`;
+    const claimToken = `claim_${orderId}`;
     const claimDeepLink = `https://t.me/${BOT_HANDLE}?start=${encodeURIComponent(claimToken)}`;
     const expiresAt = new Date(Date.now() + 15 * 60 * 1000);
 
@@ -2456,7 +2503,7 @@ app.post('/api/admin/orders/:orderId/verify-and-deliver', requireAdmin, async (r
     order.maskedUtr = maskUtrCode(cleanUtr) || 'MANU****DMIN';
     order.verificationReason = `Manually verified & delivered by admin: ${req.body?.note || 'Override'}`;
     if (!order.claimToken) {
-      order.claimToken = `claim_${orderId}_${crypto.randomBytes(2).toString('hex')}`;
+      order.claimToken = `claim_${orderId}`;
       order.claimDeepLink = `https://t.me/${BOT_HANDLE}?start=${order.claimToken}`;
     }
     await order.save();
