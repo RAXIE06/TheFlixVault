@@ -51,6 +51,7 @@ export const MovieEditModal: React.FC<MovieEditModalProps> = ({
   const isEditing = !!movie;
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  const [mediaType, setMediaType] = useState<'movie' | 'series'>('movie');
   const [title, setTitle] = useState('');
   const [tagline, setTagline] = useState('');
   const [synopsis, setSynopsis] = useState('');
@@ -95,6 +96,7 @@ export const MovieEditModal: React.FC<MovieEditModalProps> = ({
   useEffect(() => {
     if (movie) {
       const mAny = movie as any;
+      setMediaType(mAny.mediaType === 'series' ? 'series' : 'movie');
       setTitle(movie.title);
       setTagline(movie.tagline || '');
       setSynopsis(movie.synopsis);
@@ -140,6 +142,7 @@ export const MovieEditModal: React.FC<MovieEditModalProps> = ({
         setPosterFileDetails(null);
       }
     } else {
+      setMediaType('movie');
       setTitle('');
       setTagline('');
       setSynopsis('');
@@ -215,9 +218,12 @@ export const MovieEditModal: React.FC<MovieEditModalProps> = ({
   };
 
   const handleAddBundleRow = () => {
+    const nextNum = bundleFiles.length + 1;
     setBundleFiles((prev) => [
       ...prev,
-      { quality: '4K', language: 'Hindi + English + Tamil', label: 'Extra Pack' },
+      mediaType === 'series'
+        ? { quality: `Ep ${String(nextNum).padStart(2, '0')} - 720p`, language: 'Hindi', label: `Episode ${nextNum}` }
+        : { quality: '4K', language: 'Hindi + English + Tamil', label: 'Extra Pack' },
     ]);
   };
 
@@ -339,7 +345,7 @@ export const MovieEditModal: React.FC<MovieEditModalProps> = ({
         }
       } else {
         setPosterError(
-          '⚠️ Poster upload is only available in edit mode. Please save the movie first, then edit it to add a poster.'
+          'Poster upload is only available in edit mode. Please save the movie first, then edit it to add a poster.'
         );
         setIsUploadingPoster(false);
         return;
@@ -419,6 +425,7 @@ export const MovieEditModal: React.FC<MovieEditModalProps> = ({
 
     const savedMovie: any = {
       id: movie ? movie.id : `mv-${Date.now().toString().slice(-4)}`,
+      mediaType,
       title: title.trim(),
       tagline: tagline.trim(),
       synopsis: synopsis.trim(),
@@ -436,7 +443,7 @@ export const MovieEditModal: React.FC<MovieEditModalProps> = ({
         : null,
       priceDropApplied: false,
       accessType: 'pay_per_movie',
-      accessLabel: `All-in-One Pack · ${formattedPrice}`,
+      accessLabel: mediaType === 'series' ? `Series Pack · ${formattedPrice}` : `All-in-One Pack · ${formattedPrice}`,
       resolution,
       audio,
       director: director.trim() || 'Director',
@@ -506,10 +513,10 @@ export const MovieEditModal: React.FC<MovieEditModalProps> = ({
             </div>
             <div>
               <h2 id="movie-edit-title" className="text-lg font-bold text-white font-['Outfit']">
-                {isEditing ? `Edit: ${movie.title}` : 'Add New Movie to Showcase'}
+                {isEditing ? `Edit: ${movie.title}` : 'Add New Movie / Series to Showcase'}
               </h2>
               <p className="text-[11px] text-zinc-400">
-                Configure storefront presentation, MongoDB poster, scheduled price drop, and 480p/720p/1080p DM pack
+                Configure storefront presentation, MongoDB poster, scheduled price drop, and DM bundle files
               </p>
             </div>
           </div>
@@ -532,15 +539,40 @@ export const MovieEditModal: React.FC<MovieEditModalProps> = ({
 
           <div className="grid grid-cols-1 md:grid-cols-12 gap-6">
             <div className="md:col-span-7 space-y-4">
+              {/* MOVIE VS WEB SERIES TYPE */}
+              <div>
+                <label className="block text-xs font-semibold text-zinc-300 mb-1.5">Content Type</label>
+                <div className="grid grid-cols-2 gap-2">
+                  {(['movie', 'series'] as const).map((type) => (
+                    <button
+                      type="button"
+                      key={type}
+                      onClick={() => setMediaType(type)}
+                      className={`py-2 px-3 rounded-xl text-xs font-bold border cursor-pointer ${
+                        mediaType === type
+                          ? 'bg-purple-600 border-purple-400 text-white'
+                          : 'bg-[#140f24] border-purple-950/70 text-zinc-400 hover:text-white'
+                      }`}
+                    >
+                      {type === 'movie' ? 'Movie (Multi-Quality Pack)' : 'Web Series (Episodes)'}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               <div>
                 <label className="block text-xs font-semibold text-zinc-300 mb-1">
-                  Movie Title <span className="text-purple-400">*</span>
+                  Title <span className="text-purple-400">*</span>
                 </label>
                 <input
                   type="text"
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
-                  placeholder="e.g. KGF Chapter 2 (All-in-One Pack)"
+                  placeholder={
+                    mediaType === 'series'
+                      ? 'e.g. Mirzapur Season 3 (Ep 1-10)'
+                      : 'e.g. KGF Chapter 2 (All-in-One Pack)'
+                  }
                   className="w-full px-3.5 py-2.5 bg-[#140f24] border border-purple-950/70 focus:border-purple-500 rounded-xl text-sm text-white placeholder-zinc-500 focus:outline-none"
                   required
                 />
@@ -567,7 +599,7 @@ export const MovieEditModal: React.FC<MovieEditModalProps> = ({
                   value={synopsis}
                   onChange={(e) => setSynopsis(e.target.value)}
                   rows={3}
-                  placeholder="Engaging summary of the movie..."
+                  placeholder="Engaging summary..."
                   className="w-full px-3.5 py-2 bg-[#140f24] border border-purple-950/70 focus:border-purple-500 rounded-xl text-xs text-white placeholder-zinc-500 focus:outline-none resize-none leading-relaxed"
                   required
                 />
@@ -609,7 +641,7 @@ export const MovieEditModal: React.FC<MovieEditModalProps> = ({
                 </div>
               </div>
 
-              {/* SCHEDULED PRICE DROP (e.g. ₹19 -> ₹5 after 7 days) */}
+              {/* SCHEDULED PRICE DROP */}
               <div className="p-3.5 rounded-xl bg-amber-950/20 border border-amber-700/40 space-y-2.5">
                 <div className="flex items-center gap-1.5 text-xs font-bold text-amber-300">
                   <Clock className="w-3.5 h-3.5" />
@@ -713,7 +745,6 @@ export const MovieEditModal: React.FC<MovieEditModalProps> = ({
                 </div>
               </div>
 
-              {/* LANGUAGES MULTI-SELECT */}
               <div>
                 <label className="block text-xs font-semibold text-zinc-300 mb-1.5">
                   Languages Included in Pack (Multiple supported)
@@ -823,7 +854,9 @@ export const MovieEditModal: React.FC<MovieEditModalProps> = ({
                 <div className="space-y-2 pt-2 border-t border-purple-900/50">
                   <div className="flex items-center justify-between">
                     <span className="text-[11px] font-bold text-white">
-                      All-in-One Pack Files (480p / 720p / 1080p + Multi-Language DM Delivery)
+                      {mediaType === 'series'
+                        ? 'Series Episodes (DM Delivery — 10+ ep ke liye Channel ID use karo)'
+                        : 'All-in-One Pack Files (480p / 720p / 1080p + Multi-Language DM Delivery)'}
                     </span>
                     <button
                       type="button"
@@ -831,7 +864,7 @@ export const MovieEditModal: React.FC<MovieEditModalProps> = ({
                       className="px-2 py-1 rounded-md bg-purple-600/30 hover:bg-purple-600/50 text-[10px] font-semibold text-purple-200 flex items-center gap-1 cursor-pointer"
                     >
                       <Plus className="w-3 h-3" />
-                      <span>Add Variant</span>
+                      <span>{mediaType === 'series' ? 'Add Episode' : 'Add Variant'}</span>
                     </button>
                   </div>
 
@@ -845,7 +878,7 @@ export const MovieEditModal: React.FC<MovieEditModalProps> = ({
                           type="text"
                           value={row.quality}
                           onChange={(e) => handleBundleRowChange(idx, 'quality', e.target.value)}
-                          placeholder="480p / 720p / 1080p"
+                          placeholder={mediaType === 'series' ? 'Ep 01 - 720p' : '480p / 720p / 1080p'}
                           className="px-2 py-1.5 rounded bg-[#140f24] border border-purple-900/60 text-[11px] text-white font-mono"
                         />
                         <input
@@ -905,7 +938,7 @@ export const MovieEditModal: React.FC<MovieEditModalProps> = ({
 
               <div className="p-3.5 rounded-xl bg-purple-950/20 border border-purple-900/40 space-y-1.5">
                 <label className="block text-xs font-semibold text-purple-300">
-                  Private Vault Storage Channel / Bot Ref
+                  Private Vault Storage Channel / One-Time Invite Fallback
                 </label>
                 <input
                   type="text"
@@ -923,7 +956,7 @@ export const MovieEditModal: React.FC<MovieEditModalProps> = ({
                   <div className="flex items-center gap-2">
                     <ImageIcon className="w-4 h-4 text-purple-400" />
                     <label className="text-xs font-bold text-white tracking-wide">
-                      Upload Movie Poster
+                      Upload Poster
                     </label>
                   </div>
                   <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-purple-950/80 border border-purple-800/40 text-purple-300">
@@ -938,7 +971,7 @@ export const MovieEditModal: React.FC<MovieEditModalProps> = ({
                 {!movie && (
                   <div className="p-2.5 rounded-lg bg-amber-950/40 border border-amber-800/60 text-amber-200 text-[11px] flex items-start gap-2">
                     <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-                    <span>Save this movie first, then edit it to add a poster.</span>
+                    <span>Save this first, then edit it to add a poster.</span>
                   </div>
                 )}
 
@@ -970,7 +1003,7 @@ export const MovieEditModal: React.FC<MovieEditModalProps> = ({
                       </div>
                       <div className="flex-1 min-w-0">
                         <p className="text-xs font-semibold text-white truncate">
-                          {posterFileDetails?.name || 'Saved Movie Poster'}
+                          {posterFileDetails?.name || 'Saved Poster'}
                         </p>
                         <p className="text-[10px] text-purple-300 font-mono">
                           {posterFileDetails?.size || 'Stored in MongoDB'}
@@ -1016,7 +1049,7 @@ export const MovieEditModal: React.FC<MovieEditModalProps> = ({
                         <Upload className="w-4 h-4" />
                       </div>
                       <span className="text-xs font-bold">
-                        {movie ? 'Select Poster from Device' : 'Save Movie First to Add Poster'}
+                        {movie ? 'Select Poster from Device' : 'Save First to Add Poster'}
                       </span>
                       <span className="text-[10px] text-zinc-400">
                         PNG, JPG, WEBP, or GIF up to 5MB
@@ -1026,7 +1059,6 @@ export const MovieEditModal: React.FC<MovieEditModalProps> = ({
                 )}
               </div>
 
-              {/* POSTER ASPECT RATIO SELECTOR */}
               <div>
                 <label className="block text-xs font-semibold text-zinc-300 mb-1">
                   Poster Display Aspect Ratio
@@ -1150,8 +1182,8 @@ export const MovieEditModal: React.FC<MovieEditModalProps> = ({
                 {isUploadingPoster
                   ? 'Uploading Poster...'
                   : isEditing
-                  ? 'Save Movie Changes'
-                  : 'Publish Movie to Catalog'}
+                  ? 'Save Changes'
+                  : 'Publish to Catalog'}
               </span>
             </button>
           </div>
