@@ -65,6 +65,60 @@ interface AdminDashboardProps {
   onLogout?: () => void;
 }
 
+class AdminErrorBoundary extends React.Component<
+  { children: React.ReactNode; onExit: () => void },
+  { hasError: boolean; message: string }
+> {
+  constructor(props: any) {
+    super(props);
+    this.state = { hasError: false, message: '' };
+  }
+
+  static getDerivedStateFromError(error: any) {
+    return { hasError: true, message: error?.message || 'Admin render error' };
+  }
+
+  componentDidCatch(error: any) {
+    console.error('[ADMIN CRASH]', error);
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="min-h-screen bg-[#07060b] text-zinc-100 p-6 flex items-center justify-center font-['Plus_Jakarta_Sans']">
+          <div className="max-w-lg w-full rounded-2xl bg-[#120c22] border border-rose-800/60 p-6 space-y-4">
+            <div className="flex items-center gap-2 text-rose-400 font-bold text-sm">
+              <AlertTriangle className="w-4 h-4" />
+              <span>Admin Panel Render Error Caught</span>
+            </div>
+            <p className="text-xs text-zinc-300 font-mono bg-black/50 p-3 rounded-xl break-all">
+              {this.state.message}
+            </p>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => this.setState({ hasError: false, message: '' })}
+                className="px-4 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-semibold cursor-pointer"
+              >
+                Retry Render
+              </button>
+              <button
+                type="button"
+                onClick={this.props.onExit}
+                className="px-4 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 text-zinc-200 text-xs font-semibold cursor-pointer"
+              >
+                Back to Storefront
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    return this.props.children;
+  }
+}
+
 const DEFAULT_QR_DRAFTS: UpiQrOption[] = [
   { id: 'slice', label: 'Slice QR', upiVpa: '', payeeName: 'FlixVault Cinema', qrImageUrl: '', enabled: true },
   { id: 'fampay', label: 'FamPay QR', upiVpa: '', payeeName: 'FlixVault Cinema', qrImageUrl: '', enabled: true },
@@ -110,7 +164,6 @@ function parseBulkInput(raw: string): BulkImportMovieItem[] {
     return Array.isArray(parsed) ? parsed : Array.isArray(parsed?.items) ? parsed.items : [];
   }
 
-  // CSV format: title,year,price,languages,chatId,messageId,quality,mediaType
   const lines = trimmed
     .split(/\r?\n/)
     .map((l) => l.trim())
@@ -155,8 +208,8 @@ function parseBulkInput(raw: string): BulkImportMovieItem[] {
   });
 }
 
-export const AdminDashboard: React.FC<AdminDashboardProps> = ({
-  movies,
+const AdminDashboardContent: React.FC<AdminDashboardProps> = ({
+  movies: rawMovies,
   onAddMovie,
   onUpdateMovie,
   onDeleteMovie,
@@ -169,6 +222,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onExit,
   onLogout,
 }) => {
+  const movies = Array.isArray(rawMovies) ? rawMovies : [];
+
   const [activeTab, setActiveTab] = useState<
     'analytics' | 'movies' | 'storefront' | 'upi' | 'telegram' | 'gmail' | 'requests'
   >('movies');
@@ -189,7 +244,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [revealedCodeIds, setRevealedCodeIds] = useState<Record<string, boolean>>({});
   const [overridingOrderId, setOverridingOrderId] = useState<string | null>(null);
 
-  // Movie Requests & Feedback State
   const [groupedRequests, setGroupedRequests] = useState<GroupedMovieRequest[]>([]);
   const [loadingRequests, setLoadingRequests] = useState(false);
   const [fulfillingKey, setFulfillingKey] = useState<string | null>(null);
@@ -217,10 +271,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [announcementEnabledDraft, setAnnouncementEnabledDraft] = useState(true);
   const [announcementSaving, setAnnouncementSaving] = useState(false);
 
-  const activeEnabledCount = movies.filter((m) => m.isEnabled !== false).length;
+  const activeEnabledCount = movies.filter((m) => m && m.isEnabled !== false).length;
   const currentFeaturedMovie =
-    movies.find((m) => m.isFeatured && m.isEnabled !== false) ||
-    movies.find((m) => m.isEnabled !== false);
+    movies.find((m) => m && m.isFeatured && m.isEnabled !== false) ||
+    movies.find((m) => m && m.isEnabled !== false);
 
   const [dbStatus, setDbStatus] = useState<any>(null);
 
@@ -248,15 +302,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
     return upiOrders.filter((order: any) => {
       const fields = [
-        order.orderId,
-        order.userUtr,
-        order.matchedUtr,
-        order.maskedUtr,
-        order.fampayTxnId,
-        order.movieTitle,
-        order.status,
-        order.telegramUserId,
-        order.deliveryStatus,
+        order?.orderId,
+        order?.userUtr,
+        order?.matchedUtr,
+        order?.maskedUtr,
+        order?.fampayTxnId,
+        order?.movieTitle,
+        order?.status,
+        order?.telegramUserId,
+        order?.deliveryStatus,
       ];
       return fields.some((val) => String(val || '').toLowerCase().includes(q));
     });
@@ -264,7 +318,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const handleCopyText = (key: string, value?: string) => {
     if (!value) return;
-    navigator.clipboard.writeText(value);
+    navigator.clipboard?.writeText(value).catch(() => {});
     setCopiedKey(key);
     setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 2000);
   };
@@ -320,12 +374,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           recent: [],
         })),
       ]);
-      setGroupedRequests(reqRes?.requests || []);
+      setGroupedRequests(Array.isArray(reqRes?.requests) ? reqRes.requests : []);
       setFeedbackSummary({
         count: Number(fbRes?.count || 0),
         avgRating: Number(fbRes?.avgRating || 0),
-        lowAlerts: fbRes?.lowAlerts || [],
-        recent: fbRes?.recent || [],
+        lowAlerts: Array.isArray(fbRes?.lowAlerts) ? fbRes.lowAlerts : [],
+        recent: Array.isArray(fbRes?.recent) ? fbRes.recent : [],
       });
     } finally {
       setLoadingRequests(false);
@@ -364,8 +418,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         api.getAdminOrders(),
         api.getUpiConfig(),
       ]);
-      setUpiOrders(ordersRes.orders || []);
-      const cfg = configRes.upiConfig || { upiVpa: 'flixvault@upi', payeeName: 'FlixVault Cinema' };
+      setUpiOrders(Array.isArray(ordersRes?.orders) ? ordersRes.orders : []);
+      const cfg = configRes?.upiConfig || { upiVpa: 'flixvault@upi', payeeName: 'FlixVault Cinema' };
       setUpiConfig(cfg);
       setUpiVpaDraft(cfg.upiVpa || '');
       setUpiPayeeDraft(cfg.payeeName || 'FlixVault Cinema');
@@ -768,7 +822,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           </span>
                         </div>
                         <div className="text-[11px] text-zinc-400 font-mono mt-0.5">
-                          Key: {item._id} · Last: {new Date(item.lastRequestedAt).toLocaleString()}
+                          Key: {item._id} · Last:{' '}
+                          {item.lastRequestedAt ? new Date(item.lastRequestedAt).toLocaleString() : '—'}
                         </div>
                       </div>
 
@@ -798,11 +853,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </div>
 
             <div className="space-y-3">
-              {movies.map((movie) => {
+              {movies.filter(Boolean).map((movie) => {
                 const isFeatured = !!movie.isFeatured;
                 const isEnabled = movie.isEnabled !== false;
                 const isCodeVisible = !!revealedCodeIds[movie.id];
                 const bundleCount = Array.isArray(movie.bundleFiles) ? movie.bundleFiles.length : 0;
+                const genreList = Array.isArray(movie.genres) ? movie.genres : [];
+                const langList = Array.isArray(movie.languages) ? movie.languages : [];
 
                 return (
                   <div
@@ -824,7 +881,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         <div className="min-w-0 space-y-1">
                           <div className="flex flex-wrap items-center gap-2">
                             <h3 className="font-bold text-white text-base sm:text-lg font-['Outfit'] truncate">
-                              {movie.title}
+                              {movie.title || 'Untitled'}
                             </h3>
                             {isFeatured && (
                               <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider bg-purple-600 text-white flex items-center gap-1">
@@ -847,20 +904,28 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           </div>
 
                           <div className="text-xs text-zinc-400 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-medium">
-                            <span className="text-purple-300 font-bold tabular-nums">{movie.priceSample}</span>
+                            <span className="text-purple-300 font-bold tabular-nums">
+                              {movie.priceSample || '₹19'}
+                            </span>
+                            {movie.year && (
+                              <>
+                                <span>·</span>
+                                <span>{movie.year}</span>
+                              </>
+                            )}
                             <span>·</span>
-                            <span>{movie.year}</span>
+                            <span>{genreList.length > 0 ? genreList.join(', ') : 'General'}</span>
                             <span>·</span>
-                            <span>{movie.genres.join(', ')}</span>
-                            <span>·</span>
-                            <span className="font-mono text-zinc-500">{movie.resolution}</span>
+                            <span className="font-mono text-zinc-500">{movie.resolution || '1080p'}</span>
                           </div>
 
-                          <p className="text-xs text-zinc-400 line-clamp-1 max-w-xl">{movie.synopsis}</p>
+                          <p className="text-xs text-zinc-400 line-clamp-1 max-w-xl">
+                            {movie.synopsis || ''}
+                          </p>
 
-                          {movie.languages && movie.languages.length > 0 && (
+                          {langList.length > 0 && (
                             <div className="text-[11px] text-emerald-300/90 font-mono pt-0.5">
-                              Languages: {movie.languages.join(', ')}
+                              Languages: {langList.join(', ')}
                             </div>
                           )}
 
@@ -1035,7 +1100,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     {currentFeaturedMovie?.title || 'None'}
                   </span>
                   <span className="text-[11px] text-zinc-400 mt-1 block">
-                    {currentFeaturedMovie?.priceSample} · Top Spotlight
+                    {currentFeaturedMovie?.priceSample || '₹19'} · Top Spotlight
                   </span>
                 </div>
 
@@ -1058,7 +1123,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {movies.filter((m) => m.isEnabled !== false).map((movie) => {
+                {movies.filter((m) => m && m.isEnabled !== false).map((movie) => {
                   const isFeatured = !!movie.isFeatured;
                   return (
                     <button
@@ -1076,7 +1141,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       <div className="min-w-0">
                         <div className="font-bold text-white text-sm truncate">{movie.title}</div>
                         <div className="text-xs text-zinc-400 font-mono mt-0.5">
-                          {movie.year} · {movie.priceSample}
+                          {movie.year} · {movie.priceSample || '₹19'}
                         </div>
                       </div>
                       <div className="shrink-0">
@@ -1359,7 +1424,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                   </>
                                 )}
                               </button>
-                              <span>· {new Date(order.createdAt).toLocaleTimeString()}</span>
+                              <span>
+                                · {order.createdAt ? new Date(order.createdAt).toLocaleTimeString() : '—'}
+                              </span>
                             </div>
                           </div>
 
@@ -1475,7 +1542,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         {activeTab === 'gmail' && <GmailVerificationSection />}
       </main>
 
-      {/* Bulk Import Modal (JSON / CSV) */}
       {bulkModalOpen && (
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-3">
           <form
@@ -1563,3 +1629,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     </div>
   );
 };
+
+export const AdminDashboard: React.FC<AdminDashboardProps> = (props) => (
+  <AdminErrorBoundary onExit={props.onExit}>
+    <AdminDashboardContent {...props} />
+  </AdminErrorBoundary>
+);
