@@ -1366,7 +1366,7 @@ async function runPaymentVerificationScan(limit: number = 20) {
 }
 
 // ============================================================
-// TELEGRAM BOT WEBHOOK (/start claim_ / ref_, /myorders, /find)
+// TELEGRAM BOT WEBHOOK (/start claim_<ORDER_ID>)
 // ============================================================
 app.post('/api/telegram/webhook', async (req, res) => {
   try {
@@ -1377,24 +1377,12 @@ app.post('/api/telegram/webhook', async (req, res) => {
     }
 
     const chatId = String(msg.chat.id);
-    const username = String(msg.from?.username || '');
     const text = String(msg.text).trim();
 
     if (text.startsWith('/start')) {
-      await connectDB();
       const payload = text.replace(/^\/start\s*/i, '').trim();
-
-      if (payload.startsWith('ref_')) {
-        const refCode = payload.replace(/^ref_/i, '').trim();
-        const referrer: any = await UserProfileModel.findOne({ referralCode: refCode }).lean();
-        const profile = await ensureUserProfile(chatId, username);
-        if (profile && referrer && referrer.telegramUserId !== chatId && !profile.referredBy) {
-          profile.referredBy = referrer.telegramUserId;
-          await profile.save();
-        }
-      }
-
       if (payload.startsWith('claim_')) {
+        await connectDB();
         const order = await OrderModel.findOne({
           $or: [{ claimToken: payload }, { claimToken: new RegExp(`^${payload}`) }],
         });
@@ -1417,63 +1405,9 @@ app.post('/api/telegram/webhook', async (req, res) => {
         chat_id: chatId,
         text:
           `🎬 Welcome to *FlixVault*!\n` +
-          `1 Flix Coin (FC) = ₹1.\n` +
-          `Commands: /myorders • /find <movie>\n` +
-          `Support: @${SUPPORT_BOT_HANDLE}`,
+          `Open the Mini App to buy ₹19 all-in-one movie packs (480p • 720p • 1080p + all languages).`,
         parse_mode: 'Markdown',
       });
-      return res.json({ ok: true });
-    }
-
-    if (text.startsWith('/myorders')) {
-      await connectDB();
-      const orders = await OrderModel.find({ telegramUserId: chatId })
-        .sort({ createdAt: -1 })
-        .limit(8)
-        .lean();
-      if (!orders.length) {
-        await callTelegramBotApi('sendMessage', {
-          chat_id: chatId,
-          text: 'Koi orders nahi mile. FlixVault Mini App se pack le sakte ho.',
-        });
-        return res.json({ ok: true });
-      }
-      const lines = orders.map(
-        (o: any) => `• \`${o.orderId}\` — *${o.movieTitle}* (${o.status} / ${o.deliveryStatus})`
-      );
-      await callTelegramBotApi('sendMessage', {
-        chat_id: chatId,
-        text: `📦 *Your Recent Orders*\n${lines.join('\n')}`,
-        parse_mode: 'Markdown',
-      });
-      return res.json({ ok: true });
-    }
-
-    if (text.startsWith('/find')) {
-      await connectDB();
-      const q = text.replace(/^\/find\s*/i, '').trim();
-      const movies = await MovieModel.find({
-        isEnabled: { $ne: false },
-        title: new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'),
-      })
-        .limit(5)
-        .lean();
-      if (!movies.length) {
-        await callTelegramBotApi('sendMessage', {
-          chat_id: chatId,
-          text: `No movies found for "${q}". Mini App mein request bhej sakte ho.`,
-        });
-        return res.json({ ok: true });
-      }
-      const lines = movies.map(
-        (m: any) => `• *${m.title}* — ₹${extractFixedPrice(m)}`
-      );
-      await callTelegramBotApi('sendMessage', {
-        chat_id: chatId,
-        text: `🔎 *Matches*\n${lines.join('\n')}`,
-        parse_mode: 'Markdown',
-      });
-      return res.json({ ok: true });
     }
 
     res.json({ ok: true });
