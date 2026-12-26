@@ -107,6 +107,7 @@ const MovieSchema = new mongoose.Schema(
   {
     id: { type: String, required: true, unique: true, index: true },
     title: String,
+    mediaType: { type: String, enum: ['movie', 'series'], default: 'movie' },
     year: Number,
     genres: [String],
     duration: String,
@@ -675,7 +676,7 @@ async function deliverPackToTelegramDm(
     let lastSendErr = '';
 
     for (const item of bundleFiles) {
-      const caption = `${order.movieTitle} — ${item.quality || 'HD'} (${item.language || 'Multi'})`;
+      const caption = `${order.movieTitle} — ${item.label || item.quality || 'HD'} (${item.language || 'Multi'})`;
       try {
         if (item.telegramFileId) {
           await callTelegramBotApi('sendDocument', {
@@ -2094,7 +2095,7 @@ app.post('/api/auth/logout', (_req, res) => {
 });
 
 // ============================================================
-// ADMIN MOVIES, REQUESTS & FEEDBACK
+// ADMIN MOVIES, BULK IMPORT, REQUESTS & FEEDBACK
 // ============================================================
 app.get('/api/admin/movies', requireAdmin, async (_req, res) => {
   try {
@@ -2103,6 +2104,102 @@ app.get('/api/admin/movies', requireAdmin, async (_req, res) => {
     res.json({ movies, storage: 'mongodb' });
   } catch (err: any) {
     res.status(500).json({ error: 'Failed to load admin movies' });
+  }
+});
+
+app.post('/api/admin/movies/bulk-import', requireAdmin, async (req, res) => {
+  try {
+    await connectDB();
+    const items = Array.isArray(req.body?.items) ? req.body.items : [];
+    if (items.length === 0) {
+      return res.status(400).json({ error: 'items array is required' });
+    }
+    if (items.length > 200) {
+      return res.status(400).json({ error: 'Max 200 items per batch' });
+    }
+
+    let created = 0;
+    let updated = 0;
+    let failed = 0;
+    const warnings: string[] = [];
+
+    for (let i = 0; i < items.length; i++) {
+      const raw = items[i] || {};
+      const title = String(raw.title || '').trim();
+      if (!title) {
+        failed++;
+        warnings.push(`Row ${i + 1}: missing title`);
+        continue;
+      }
+
+      const id =
+        String(raw.id || '').trim() ||
+        `mv-${normalizeMovieKey(title).replace(/\s+/g, '-').slice(0, 24)}-${i + 1}`;
+      const existing: any = await MovieModel.findOne({ id }).select('deliveryCode').lean();
+      const deliveryCode = existing?.deliveryCode || generateFlxCode();
+
+      const bundleFiles = Array.isArray(raw.bundleFiles)
+        ? raw.bundleFiles
+            .map((bf: any) => ({
+              quality: String(bf?.quality || '1080p').trim(),
+              language: String(bf?.language || 'Hindi + English').trim(),
+              label: String(bf?.label || '').trim(),
+              telegramChatId: String(bf?.telegramChatId || '').trim(),
+              telegramMessageId: bf?.telegramMessageId ? Number(bf.telegramMessageId) : undefined,
+              telegramFileId: String(bf?.telegramFileId || '').trim(),
+            }))
+            .filter(
+              (bf: any) =>
+                bf.telegramFileId || (bf.telegramChatId && bf.telegramMessageId)
+            )
+        : [];
+
+      const telegramChannelId = String(raw.telegramChannelId || '').trim();
+      if (bundleFiles.length === 0 && !telegramChannelId) {
+        warnings.push(`${id} (${title}): no bundleFiles or telegramChannelId`);
+      }
+
+      const priceNumeric = extractFixedPrice(raw);
+      const doc = {
+        ...raw,
+        id,
+        title,
+        mediaType: raw.mediaType === 'series' ? 'series' : 'movie',
+        synopsis: String(raw.synopsis || raw.tagline || `${title} all-in-one pack.`).trim(),
+        year: Number(raw.year) || new Date().getFullYear(),
+        genres: Array.isArray(raw.genres) ? raw.genres : ['Action'],
+        priceNumeric,
+        priceSample: String(raw.priceSample || `₹${priceNumeric}`).trim(),
+        resolution: String(raw.resolution || '1080p').trim(),
+        languages:
+          Array.isArray(raw.languages) && raw.languages.length > 0
+            ? raw.languages
+            : ['Hindi', 'English'],
+        bundleFiles,
+        telegramChannelId,
+        protectContent: raw.protectContent !== false,
+        isEnabled: raw.isEnabled === true,
+        deliveryCode,
+      };
+
+      await MovieModel.findOneAndUpdate({ id }, doc, {
+        upsert: true,
+        setDefaultsOnInsert: true,
+      });
+
+      if (existing) updated++;
+      else created++;
+    }
+
+    res.json({
+      success: true,
+      created,
+      updated,
+      failed,
+      warnings: warnings.slice(0, 50),
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Bulk import failed' });
   }
 });
 
