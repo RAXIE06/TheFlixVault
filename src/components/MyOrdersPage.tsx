@@ -13,6 +13,7 @@ import {
   ShieldCheck,
   XCircle,
   LifeBuoy,
+  Star,
 } from 'lucide-react';
 import { UserOrderRecord } from '../types';
 import { api, getTelegramInitData } from '../services/api';
@@ -103,6 +104,14 @@ export const MyOrdersPage: React.FC<MyOrdersPageProps> = ({ onBack }) => {
   const [searchError, setSearchError] = useState<string | null>(null);
   const [searchNotice, setSearchNotice] = useState<string | null>(null);
   const [searchLoading, setSearchLoading] = useState(false);
+
+  // Quick post-order rating per orderId
+  const [feedbackOrderId, setFeedbackOrderId] = useState<string | null>(null);
+  const [printRating, setPrintRating] = useState<number>(5);
+  const [audioOk, setAudioOk] = useState<boolean>(true);
+  const [feedbackNote, setFeedbackNote] = useState<string>('');
+  const [feedbackSaving, setFeedbackSaving] = useState<boolean>(false);
+  const [ratedOrderIds, setRatedOrderIds] = useState<Record<string, boolean>>({});
 
   const tgUserId = getMiniAppUserId();
 
@@ -243,6 +252,27 @@ export const MyOrdersPage: React.FC<MyOrdersPageProps> = ({ onBack }) => {
       setSearchError(err.message || 'Could not trigger DM redelivery.');
     } finally {
       setRedeliveringId(null);
+    }
+  };
+
+  const handleSubmitFeedback = async (orderId: string) => {
+    if (feedbackSaving) return;
+    setFeedbackSaving(true);
+    setSearchError(null);
+    try {
+      await api.submitOrderFeedback(orderId, {
+        printRating,
+        audioOk,
+        note: feedbackNote.trim(),
+      });
+      setRatedOrderIds((prev) => ({ ...prev, [orderId]: true }));
+      setFeedbackOrderId(null);
+      setFeedbackNote('');
+      setSearchNotice(`Feedback saved for ${orderId}.`);
+    } catch (err: any) {
+      setSearchError(err?.message || 'Failed to save feedback.');
+    } finally {
+      setFeedbackSaving(false);
     }
   };
 
@@ -448,6 +478,8 @@ export const MyOrdersPage: React.FC<MyOrdersPageProps> = ({ onBack }) => {
               order.claimDeepLink || `https://t.me/${BOT_HANDLE}?start=claim_${order.orderId}`;
             const orderNumber = orders.length - index;
             const isRedelivering = redeliveringId === order.orderId;
+            const isFeedbackOpen = feedbackOrderId === order.orderId;
+            const isRated = !!ratedOrderIds[order.orderId];
 
             return (
               <div
@@ -516,6 +548,20 @@ export const MyOrdersPage: React.FC<MyOrdersPageProps> = ({ onBack }) => {
                           <RefreshCw className={`w-3.5 h-3.5 ${isRedelivering ? 'animate-spin' : ''}`} />
                           <span>{isRedelivering ? 'Sending...' : 'Re-send'}</span>
                         </button>
+                        <button
+                          type="button"
+                          disabled={isRated}
+                          onClick={() => {
+                            setFeedbackOrderId(isFeedbackOpen ? null : order.orderId);
+                            setPrintRating(5);
+                            setAudioOk(true);
+                            setFeedbackNote('');
+                          }}
+                          className="px-2.5 py-2 rounded-lg bg-amber-950/40 hover:bg-amber-900/50 border border-amber-700/50 text-amber-200 text-xs font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                        >
+                          <Star className="w-3.5 h-3.5" />
+                          <span>{isRated ? 'Rated' : 'Rate'}</span>
+                        </button>
                       </>
                     ) : (
                       <span className="text-[10px] text-zinc-500 font-mono px-2 py-1 rounded-md bg-zinc-900/60 border border-zinc-800">
@@ -532,6 +578,59 @@ export const MyOrdersPage: React.FC<MyOrdersPageProps> = ({ onBack }) => {
                     </button>
                   </div>
                 </div>
+
+                {isVerified && isFeedbackOpen && !isRated && (
+                  <div className="mt-3 pt-3 border-t border-purple-900/50 space-y-2.5 text-xs">
+                    <div className="flex items-center justify-between">
+                      <span className="text-zinc-300 font-semibold">Print Quality</span>
+                      <div className="flex items-center gap-1">
+                        {[1, 2, 3, 4, 5].map((star) => (
+                          <button
+                            key={star}
+                            type="button"
+                            onClick={() => setPrintRating(star)}
+                            className="p-0.5 cursor-pointer"
+                          >
+                            <Star
+                              className={`w-4 h-4 ${
+                                star <= printRating
+                                  ? 'text-amber-400 fill-amber-400'
+                                  : 'text-zinc-600'
+                              }`}
+                            />
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <label className="flex items-center gap-2 text-zinc-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={audioOk}
+                        onChange={(e) => setAudioOk(e.target.checked)}
+                      />
+                      <span>Audio &amp; subtitles OK</span>
+                    </label>
+
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={feedbackNote}
+                        onChange={(e) => setFeedbackNote(e.target.value)}
+                        placeholder="Optional 1-line note..."
+                        className="flex-1 px-2.5 py-1.5 rounded-lg bg-black/50 border border-purple-900/60 text-white"
+                      />
+                      <button
+                        type="button"
+                        disabled={feedbackSaving}
+                        onClick={() => handleSubmitFeedback(order.orderId)}
+                        className="px-3 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-500 text-white font-semibold cursor-pointer disabled:opacity-50"
+                      >
+                        {feedbackSaving ? 'Saving...' : 'Submit'}
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             );
           })}
