@@ -179,7 +179,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
   const [utrError, setUtrError] = useState<string | null>(null);
   const [utrSuccessMsg, setUtrSuccessMsg] = useState<string | null>(null);
 
-  const buyerInfo = useMemo(() => getMiniAppBuyerInfo(), [movie]);
+  const buyerInfo = useMemo(() => getMiniAppBuyerInfo(), [movie?.id]);
 
   const moviePriceNumeric = useMemo(() => {
     if (!movie) return 19;
@@ -301,7 +301,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
     return () => {
       isMounted = false;
     };
-  }, [movie, buyerInfo.telegramUserId, buyerInfo.telegramUsername]);
+  }, [movie?.id, buyerInfo.telegramUserId, buyerInfo.telegramUsername]);
 
   useEffect(() => {
     if (!order || order.status === 'verified' || order.status === 'expired' || loading) {
@@ -361,7 +361,9 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
       saveOrderToLocalStorage(verifiedOrder);
       setCreditBalance((prev) => Math.max(0, prev - moviePriceNumeric));
       setUtrSuccessMsg(
-        `Paid ${moviePriceNumeric} Flix Coins (1 FC = ₹1)! Pack dispatched to @${DELIVERY_BOT_HANDLE} DM.`
+        verifiedOrder.deliveryStatus === 'delivered'
+          ? `Paid ${moviePriceNumeric} Flix Coins (1 FC = ₹1)! Pack dispatched to @${DELIVERY_BOT_HANDLE} DM.`
+          : `Paid ${moviePriceNumeric} Flix Coins! Open @${DELIVERY_BOT_HANDLE} to claim your pack.`
       );
     } catch (err: any) {
       setUtrError(err?.message || 'Flix Coin wallet checkout failed.');
@@ -464,11 +466,12 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
       );
 
       if (response.verified && response.order) {
+        const nextDeliveryStatus = response.deliveryStatus || response.order.deliveryStatus;
         const verifiedOrder: UpiPaymentOrder = {
           ...order,
           ...response.order,
           status: 'verified',
-          deliveryStatus: response.deliveryStatus || response.order.deliveryStatus,
+          deliveryStatus: nextDeliveryStatus,
           claimDeepLink: response.claimDeepLink || response.order.claimDeepLink,
           telegramInviteLink: response.telegramInviteLink || response.order.telegramInviteLink,
         };
@@ -477,7 +480,9 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
         setUtrSuccessMsg(
           cleanUserText(
             response.message,
-            'Payment verified! All-in-one pack (480p, 720p, 1080p + all languages) dispatched to your Telegram DM.'
+            nextDeliveryStatus === 'delivered'
+              ? 'Payment verified! All-in-one pack dispatched to your Telegram DM.'
+              : `Payment verified! Open @${DELIVERY_BOT_HANDLE} to claim your pack.`
           )
         );
       } else {
@@ -493,17 +498,19 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
   const handleRedeliverToDm = async () => {
     if (!order || redelivering) return;
     setRedelivering(true);
+    setUtrError(null);
     try {
       const res = await api.requestRedelivery(order.orderId);
-      setOrder((prev) =>
-        prev
-          ? {
-              ...prev,
-              deliveryStatus: (res.deliveryStatus as any) || prev.deliveryStatus,
-              claimDeepLink: res.claimUrl || prev.claimDeepLink,
-            }
-          : prev
-      );
+      setOrder((prev) => {
+        if (!prev) return prev;
+        const updated = {
+          ...prev,
+          deliveryStatus: (res.deliveryStatus as any) || prev.deliveryStatus,
+          claimDeepLink: res.claimUrl || prev.claimDeepLink,
+        };
+        saveOrderToLocalStorage(updated);
+        return updated;
+      });
       if (res.message) setUtrSuccessMsg(res.message);
     } catch (err: any) {
       setUtrError(err.message || 'Could not trigger DM redelivery.');
@@ -575,6 +582,12 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
             <strong>@{DELIVERY_BOT_HANDLE}</strong> DM.
           </span>
         </div>
+
+        {!buyerInfo.telegramUserId && (
+          <div className="mb-3 px-3 py-2 rounded-xl bg-amber-950/40 border border-amber-700/40 text-[11px] text-amber-200">
+            Browser mode detected: verification ke baad <strong>Open Bot &amp; Claim</strong> se pack DM mein claim karna hoga.
+          </div>
+        )}
 
         {/* Quick Actions: Buy Kaise Karein Guide + Support Team */}
         <div className="flex flex-wrap items-center gap-2 mb-4">
@@ -699,7 +712,6 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
 
         {order && !loading && (
           <div className="space-y-4">
-            {/* VERIFIED STATE — Direct Bot DM Pack Delivery + Quick Feedback */}
             {order.status === 'verified' && (
               <div className="space-y-3">
                 <div className="p-4 rounded-xl bg-gradient-to-br from-emerald-950/60 to-purple-950/40 border-2 border-emerald-600/70 space-y-3">
@@ -747,7 +759,6 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
                   </div>
                 </div>
 
-                {/* Quick Post-Order Rating */}
                 <form
                   onSubmit={handleSubmitFeedback}
                   className="p-3.5 rounded-xl bg-[#130d22] border border-purple-800/50 space-y-2.5 text-xs"
@@ -780,7 +791,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
                       checked={audioOk}
                       onChange={(e) => setAudioOk(e.target.checked)}
                     />
-                    <span>Audio & subtitles are clear</span>
+                    <span>Audio &amp; subtitles are clear</span>
                   </label>
 
                   {!feedbackSubmitted ? (
@@ -807,7 +818,6 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
               </div>
             )}
 
-            {/* PENDING / AWAITING UTR STATE */}
             {order.status !== 'verified' && (
               <>
                 <div className="p-3 rounded-xl bg-[#130d22] border border-purple-950/60 flex items-center justify-between gap-2 text-xs">
@@ -840,7 +850,6 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
                   </div>
                 </div>
 
-                {/* Flix Coin (1 FC = ₹1) Instant Wallet Checkout */}
                 {canPayWithFlixCoins && (
                   <button
                     type="button"
@@ -857,7 +866,6 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
                   </button>
                 )}
 
-                {/* Dual QR Option Selector (Slice & FamPay) */}
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between">
                     <span className="text-[11px] font-mono uppercase tracking-wider text-purple-300">
@@ -887,7 +895,6 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
                   </div>
                 </div>
 
-                {/* QR & Fixed Amount Card */}
                 <div className="p-4 rounded-2xl bg-gradient-to-b from-[#160f29] to-[#0c0816] border border-purple-900/50 flex flex-col items-center text-center relative">
                   {switchingQr && (
                     <div className="absolute inset-0 z-10 rounded-2xl bg-black/70 backdrop-blur-xs flex items-center justify-center">
@@ -956,7 +963,6 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
                   )}
                 </div>
 
-                {/* Manual 12-Digit UTR Submission Form */}
                 <form
                   onSubmit={handleVerifyUtrSubmit}
                   className="p-4 rounded-2xl bg-[#130d22] border border-purple-800/50 space-y-3"
@@ -1006,12 +1012,11 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
                     ) : (
                       <>
                         <Check className="w-4 h-4" />
-                        <span>Verify & Deliver Pack in DM</span>
+                        <span>Verify &amp; Deliver Pack in DM</span>
                       </>
                     )}
                   </button>
 
-                  {/* Pre-filled Support Message Helper */}
                   <div className="p-2.5 rounded-xl bg-[#0c0817] border border-purple-950/70 space-y-2">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-400">
@@ -1045,7 +1050,6 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
                   </p>
                 </form>
 
-                {/* Diagnostics */}
                 <div className="rounded-xl border border-purple-950/60 bg-[#100b1e] overflow-hidden text-xs">
                   <button
                     type="button"
