@@ -664,12 +664,11 @@ async function deliverPackToTelegramDm(
       chat_id: tgUserId,
       protect_content: protectContent,
       text:
-        `🎬 *FlixVault All-in-One Pack Verified!*\n` +
-        `Movie: *${order.movieTitle}*\n` +
-        `Order: \`${order.orderId}\`\n` +
+        `FlixVault All-in-One Pack Verified!\n` +
+        `Movie: ${order.movieTitle}\n` +
+        `Order: ${order.orderId}\n` +
         `Pack: 480p • 720p • 1080p (All Languages)\n` +
         `Support: @${SUPPORT_BOT_HANDLE}`,
-      parse_mode: 'Markdown',
     });
 
     let sentCount = 0;
@@ -705,8 +704,7 @@ async function deliverPackToTelegramDm(
       if (inviteLink) {
         await callTelegramBotApi('sendMessage', {
           chat_id: tgUserId,
-          text: `🎟️ One-time access link for *${order.movieTitle}*:\n${inviteLink}`,
-          parse_mode: 'Markdown',
+          text: `One-time access link for ${order.movieTitle}:\n${inviteLink}`,
         });
         await OrderModel.updateOne(
           { orderId: order.orderId },
@@ -1417,10 +1415,12 @@ app.post('/api/telegram/webhook', async (req, res) => {
       const payload = text.replace(/^\/start\s*/i, '').trim();
       if (payload.startsWith('claim_')) {
         await connectDB();
-        const candidateOrderId = payload.replace(/^claim_/i, '').split('_')[0];
+        const rawKey = payload.replace(/^claim_/i, '').trim();
+        const candidateOrderId = rawKey.split('_')[0];
         const order = await OrderModel.findOne({
           $or: [
             { claimToken: payload },
+            ...(rawKey ? [{ orderId: rawKey }] : []),
             ...(candidateOrderId ? [{ orderId: candidateOrderId }] : []),
           ],
         });
@@ -1440,10 +1440,9 @@ app.post('/api/telegram/webhook', async (req, res) => {
           await callTelegramBotApi('sendMessage', {
             chat_id: chatId,
             text:
-              `⚠️ Order \`${order.orderId}\` verified hai, lekin pack files abhi DM mein attach nahi ho paye.\n` +
+              `Order ${order.orderId} verified hai, lekin pack files abhi DM mein attach nahi ho paye.\n` +
               `Reason: ${delivery.error || 'Movie bundleFiles missing'}\n` +
               `Support: @${SUPPORT_BOT_HANDLE}`,
-            parse_mode: 'Markdown',
           });
         }
         return res.json({ ok: true });
@@ -1452,9 +1451,8 @@ app.post('/api/telegram/webhook', async (req, res) => {
       await callTelegramBotApi('sendMessage', {
         chat_id: chatId,
         text:
-          `🎬 Welcome to *FlixVault*!\n` +
+          `Welcome to FlixVault!\n` +
           `Open the Mini App to buy ₹19 all-in-one movie packs (480p • 720p • 1080p + all languages).`,
-        parse_mode: 'Markdown',
       });
     }
 
@@ -1585,13 +1583,13 @@ app.get('/api/settings/announcement', async (_req, res) => {
       success: true,
       text:
         announcement?.text ||
-        `📢 FlixVault All-in-One Pack ₹19 (480p/720p/1080p + All Languages) · DM Delivery: @${BOT_HANDLE}`,
+        `FlixVault All-in-One Pack ₹19 (480p/720p/1080p + All Languages) · DM Delivery: @${BOT_HANDLE}`,
       enabled: announcement?.enabled !== false,
     });
   } catch {
     res.json({
       success: true,
-      text: `📢 FlixVault Instant Telegram DM Delivery · @${BOT_HANDLE}`,
+      text: `FlixVault Instant Telegram DM Delivery · @${BOT_HANDLE}`,
       enabled: true,
     });
   }
@@ -2267,8 +2265,7 @@ app.post('/api/admin/requests/:normalizedKey/fulfill', requireAdmin, async (req,
       try {
         await callTelegramBotApi('sendMessage', {
           chat_id: chatId,
-          text: `🎬 Your requested movie *${movieTitle}* is now LIVE on FlixVault!`,
-          parse_mode: 'Markdown',
+          text: `Your requested movie ${movieTitle} is now LIVE on FlixVault!`,
         });
         notified++;
       } catch {}
